@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 use deskmesh_controller::{ControllerConfig, ControllerService};
 use deskmesh_discovery::{DEFAULT_QUIC_PORT, MDNS_SERVICE_TYPE};
-use deskmesh_mcp::{McpServerConfig, McpTransportMode, core_tool_specs};
+use deskmesh_mcp::{IpcMcpBackend, core_tool_specs, serve_stdio, serve_streamable_http};
 use deskmesh_node::{NodeConfig, NodeService};
 use deskmesh_protocol::{
     IpcRequest, IpcResponse, NodeId, PROTOCOL_VERSION, PairingCode, PermissionLevel,
@@ -53,6 +53,8 @@ enum Command {
         transport: CliTransport,
         #[arg(long, default_value = "127.0.0.1:48121")]
         bind: SocketAddr,
+        #[arg(long)]
+        ipc: Option<String>,
     },
     /// Pair with a LAN node using its address and 6-digit SPAKE2 code
     Pair {
@@ -169,23 +171,17 @@ async fn main() -> Result<()> {
                 _ = tokio::signal::ctrl_c() => {}
             }
         }
-        Command::Mcp { transport, bind } => {
-            let mode = match transport {
-                CliTransport::Stdio => McpTransportMode::Stdio,
-                CliTransport::Http => McpTransportMode::StreamableHttp { bind_addr: bind },
-            };
-            let config = McpServerConfig {
-                transport: mode,
-                ..McpServerConfig::default()
-            };
-            let tools = core_tool_specs();
-            let manifest = serde_json::json!({
-                "protocol_version": PROTOCOL_VERSION,
-                "status": "ready_for_m2_rmcp",
-                "config": config,
-                "tools": tools,
-            });
-            println!("{}", serde_json::to_string_pretty(&manifest)?);
+        Command::Mcp {
+            transport,
+            bind,
+            ipc,
+        } => {
+            let ipc_path = ipc.unwrap_or_else(default_controller_ipc_path);
+            let backend = Arc::new(IpcMcpBackend::new(ipc_path));
+            match transport {
+                CliTransport::Stdio => serve_stdio(backend).await?,
+                CliTransport::Http => serve_streamable_http(bind, backend).await?,
+            }
         }
         Command::Pair { addr, code, ipc } => {
             let validated = PairingCode::new(&code)?;

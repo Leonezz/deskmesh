@@ -475,9 +475,51 @@ impl ControllerService {
                 )
                 .await
             }
-            IpcRequest::PushFile { .. } | IpcRequest::PullFile { .. } => IpcResponse::Error {
-                code: "not_implemented".to_string(),
-                message: "QUIC file streaming lands in M2 (#5)".to_string(),
+            IpcRequest::PushFile {
+                node,
+                local_path,
+                remote_path,
+                overwrite,
+            } => match self.ensure_session(&node).await {
+                Ok(session) => {
+                    match session
+                        .push_file(std::path::Path::new(&local_path), &remote_path, overwrite)
+                        .await
+                    {
+                        Ok(result) => IpcResponse::FileTransferred { result },
+                        Err(err) => IpcResponse::Error {
+                            code: "push_failed".to_string(),
+                            message: err.to_string(),
+                        },
+                    }
+                }
+                Err(err) => IpcResponse::Error {
+                    code: "connect_failed".to_string(),
+                    message: err.to_string(),
+                },
+            },
+            IpcRequest::PullFile {
+                node,
+                remote_path,
+                local_path,
+                overwrite,
+            } => match self.ensure_session(&node).await {
+                Ok(session) => {
+                    match session
+                        .pull_file(&remote_path, std::path::Path::new(&local_path), overwrite)
+                        .await
+                    {
+                        Ok(result) => IpcResponse::FileTransferred { result },
+                        Err(err) => IpcResponse::Error {
+                            code: "pull_failed".to_string(),
+                            message: err.to_string(),
+                        },
+                    }
+                }
+                Err(err) => IpcResponse::Error {
+                    code: "connect_failed".to_string(),
+                    message: err.to_string(),
+                },
             },
         }
     }

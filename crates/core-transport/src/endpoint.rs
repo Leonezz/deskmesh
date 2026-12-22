@@ -3,14 +3,18 @@ use crate::framing::{
     write_stream_kind,
 };
 use crate::tls::{build_client_config, build_server_config, extract_alpn, extract_peer_fingerprint};
+use crate::transfer::{handle_incoming_file_transfer, pull_file_stream, push_file_stream};
 use crate::TransportError;
 use deskmesh_crypto::{
     ControllerPairer, NodeCertificate, NodePairer, PairChallenge, PairComplete, PairConfirm,
     PairInit, PairingTicket, PeerIdentity, TrustStore, TrustedPeer, unix_now_secs,
 };
-use deskmesh_protocol::{ControlRequest, ControlResponse, NodeInfo, PairingCode};
+use deskmesh_protocol::{
+    ControlRequest, ControlResponse, FileTransferAck, NodeInfo, PairingCode, PermissionLevel,
+};
 use quinn::{Connection, Endpoint, VarInt};
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -38,6 +42,7 @@ pub struct QuicNodeServer {
     verifier_store: Arc<dyn TrustStore>,
     pairing_ticket: Arc<Mutex<Option<PairingTicket>>>,
     pairing_enabled: Arc<AtomicBool>,
+    kill_switch_flag: Arc<AtomicBool>,
     handler: ControlHandler,
 }
 
@@ -80,8 +85,20 @@ impl QuicNodeServer {
             verifier_store,
             pairing_ticket: Arc::new(Mutex::new(None)),
             pairing_enabled,
+            kill_switch_flag: Arc::new(AtomicBool::new(false)),
             handler,
         })
+    }
+
+    /// Share an external atomic kill-switch flag (e.g. from `NodeService::kill_switch`).
+    pub fn with_kill_switch_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.kill_switch_flag = flag;
+        self
+    }
+
+    /// Update the live `PermissionLevel` advertised and enforced by this server.
+    pub async fn set_permission(&self, level: PermissionLevel) {
+        self.node_info.write().await.permission = level;
     }
 
     /// Replace the fallback handler for control RPC requests.
@@ -125,6 +142,7 @@ impl QuicNodeServer {
             let verifier_store = self.verifier_store.clone();
             let pairing_ticket = self.pairing_ticket.clone();
             let pairing_enabled = self.pairing_enabled.clone();
+            let kill_switch_flag = self.kill_switch_flag.clone();
             let handler = self.handler.clone();
 
             tokio::spawn(async move {
@@ -164,7 +182,7 @@ impl QuicNodeServer {
                             conn.close(VarInt::from_u32(CLOSE_FORBIDDEN), b"untrusted peer");
                             return;
                         }
-                        handle_control_connection(conn, node_info, handler).await;
+                        handle_control_connection(conn, node_info, kill_switch_flag, handler).await;
                     }
                     other => {
                         warn!(alpn = ?other, "closing connection with unknown ALPN");
@@ -318,6 +336,7 @@ async fn handle_pairing_connection(
 async fn handle_control_connection(
     conn: Connection,
     node_info: Arc<RwLock<NodeInfo>>,
+    kill_switch_flag: Arc<AtomicBool>,
     handler: ControlHandler,
 ) {
     loop {
@@ -346,6 +365,18 @@ async fn handle_control_connection(
                     ControlRequest::GetNodeInfo => ControlResponse::NodeInfo {
                         info: node_info.read().await.clone(),
                     },
+                    ControlRequest::SetPermission { level } => {
+                        node_info.write().await.permission = level;
+                        ControlResponse::Ack
+                    }
+                    ControlRequest::TriggerKillSwitch => {
+                        kill_switch_flag.store(true, Ordering::SeqCst);
+                        ControlResponse::Ack
+                    }
+                    ControlRequest::ResetKillSwitch => {
+                        kill_switch_flag.store(false, Ordering::SeqCst);
+                        ControlResponse::Ack
+                    }
                     other => handler(other),
                 };
 
@@ -353,15 +384,9 @@ async fn handle_control_connection(
                 let _ = send.finish();
             }
             StreamKind::FileTransfer => {
-                let _ = write_frame(
-                    &mut send,
-                    &ControlResponse::Error {
-                        code: "not_implemented".to_string(),
-                        message: "file transfer streaming lands in M2".to_string(),
-                    },
-                )
-                .await;
-                let _ = send.finish();
+                let perm = node_info.read().await.permission;
+                let stopped = kill_switch_flag.load(Ordering::SeqCst);
+                handle_incoming_file_transfer(&mut send, &mut recv, perm, stopped).await;
             }
             StreamKind::Pairing => {
                 conn.close(VarInt::from_u32(CLOSE_FORBIDDEN), b"unexpected pairing stream");
@@ -430,6 +455,26 @@ impl ControlSession {
             ticker.tick().await;
             self.ping().await?;
         }
+    }
+
+    /// Stream a local file directly to the remote Node over `StreamKind::FileTransfer`.
+    pub async fn push_file(
+        &self,
+        local_path: &Path,
+        remote_path: &str,
+        overwrite: bool,
+    ) -> Result<FileTransferAck, TransportError> {
+        push_file_stream(&self.connection, local_path, remote_path, overwrite).await
+    }
+
+    /// Stream a remote file directly to local disk over `StreamKind::FileTransfer`.
+    pub async fn pull_file(
+        &self,
+        remote_path: &str,
+        local_path: &Path,
+        overwrite: bool,
+    ) -> Result<FileTransferAck, TransportError> {
+        pull_file_stream(&self.connection, remote_path, local_path, overwrite).await
     }
 
     pub fn close(&self) {

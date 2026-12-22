@@ -2,6 +2,7 @@ pub mod endpoint;
 pub mod framing;
 pub mod ipc;
 pub mod tls;
+pub mod transfer;
 
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -14,6 +15,7 @@ pub use framing::{
 };
 pub use ipc::{default_controller_ipc_path, default_worker_ipc_path, expand_ipc_path, ipc_call, serve_ipc};
 pub use tls::{build_client_config, build_server_config, extract_alpn, extract_peer_fingerprint};
+pub use transfer::{handle_incoming_file_transfer, hash_file, pull_file_stream, push_file_stream};
 
 /// Configuration for the QUIC + mTLS transport layer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

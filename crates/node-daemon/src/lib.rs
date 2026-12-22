@@ -3,8 +3,10 @@ use deskmesh_crypto::{
     unix_now_secs,
 };
 use deskmesh_discovery::{DiscoveredPeer, DiscoveryBackend, MdnsDiscovery};
+use deskmesh_exec::{ExecEngine, ExecRequest, LocalExecEngine, ProcessId, ProcessStatus};
 use deskmesh_protocol::{
-    Arch, NodeId, NodeInfo, NodeStatus, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel,
+    Arch, ControlRequest, ControlResponse, NodeId, NodeInfo, NodeStatus, OsKind, PROTOCOL_VERSION,
+    PairingCode, PermissionLevel, ProcessStatusDto,
 };
 use deskmesh_transport::QuicNodeServer;
 use serde::{Deserialize, Serialize};
@@ -80,6 +82,10 @@ impl KillSwitch {
     pub fn is_triggered(&self) -> bool {
         self.triggered.load(Ordering::SeqCst)
     }
+
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        self.triggered.clone()
+    }
 }
 
 /// Skeleton runtime holding Node configuration and emergency stop state.
@@ -148,9 +154,94 @@ impl NodeService {
             Arc::new(RwLock::new(Box::new(trust_store.clone())));
         let verifier_store: Arc<dyn TrustStore> = Arc::new(trust_store.clone());
 
+        let kill_switch = KillSwitch::new();
+        let exec_engine = Arc::new(LocalExecEngine::new(
+            config.permission,
+            kill_switch.flag(),
+        ));
+        let exec_handler = exec_engine.clone();
+        let control_handler = Arc::new(move |req: ControlRequest| match req {
+            ControlRequest::ExecCommand {
+                command,
+                cwd,
+                timeout_secs,
+                env,
+            } => match exec_handler.exec_sync(ExecRequest {
+                command,
+                cwd,
+                timeout_secs,
+                env,
+            }) {
+                Ok(out) => ControlResponse::CommandResult {
+                    exit_code: out.exit_code,
+                    stdout: out.stdout,
+                    stderr: out.stderr,
+                    truncated: out.truncated,
+                },
+                Err(err) => ControlResponse::Error {
+                    code: "exec_error".to_string(),
+                    message: err.to_string(),
+                },
+            },
+            ControlRequest::ProcessStart { command, cwd, env } => {
+                match exec_handler.start(ExecRequest {
+                    command,
+                    cwd,
+                    timeout_secs: None,
+                    env,
+                }) {
+                    Ok(pid) => ControlResponse::ProcessStarted {
+                        process_id: pid.to_string(),
+                        status: ProcessStatusDto::Running,
+                    },
+                    Err(err) => ControlResponse::Error {
+                        code: "process_start_error".to_string(),
+                        message: err.to_string(),
+                    },
+                }
+            }
+            ControlRequest::ProcessPoll {
+                process_id,
+                since_offset,
+            } => match exec_handler.poll(&ProcessId(process_id.clone()), since_offset) {
+                Ok((status, output_chunk, next_offset)) => ControlResponse::ProcessPolled {
+                    process_id,
+                    status: match status {
+                        ProcessStatus::Running => ProcessStatusDto::Running,
+                        ProcessStatus::Exited { code } => ProcessStatusDto::Exited { code },
+                        ProcessStatus::Killed => ProcessStatusDto::Killed,
+                    },
+                    output_chunk,
+                    next_offset,
+                },
+                Err(err) => ControlResponse::Error {
+                    code: "process_poll_error".to_string(),
+                    message: err.to_string(),
+                },
+            },
+            ControlRequest::ProcessKill { process_id, force } => {
+                match exec_handler.kill(&ProcessId(process_id.clone()), force) {
+                    Ok(terminated) => ControlResponse::ProcessKilled {
+                        process_id,
+                        terminated,
+                    },
+                    Err(err) => ControlResponse::Error {
+                        code: "process_kill_error".to_string(),
+                        message: err.to_string(),
+                    },
+                }
+            }
+            other => ControlResponse::Error {
+                code: "not_implemented".to_string(),
+                message: format!("control request not yet wired: {other:?}"),
+            },
+        });
+
         let server = Arc::new(
             QuicNodeServer::bind(bind_addr, &cert, info.clone(), writer_store, verifier_store)
-                .map_err(|err| NodeError::Transport(err.to_string()))?,
+                .map_err(|err| NodeError::Transport(err.to_string()))?
+                .with_kill_switch_flag(kill_switch.flag())
+                .with_handler(control_handler),
         );
 
         let mdns = if config.enable_mdns {
@@ -184,7 +275,7 @@ impl NodeService {
             cert,
             trust_store,
             server,
-            kill_switch: KillSwitch::new(),
+            kill_switch,
             mdns,
         })
     }

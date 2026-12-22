@@ -6,5 +6,19 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 deskmesh-protocol.workspace = true
+deskmesh-transport.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+deskmesh-controller.workspace = true
+deskmesh-node.workspace = true
+tempfile.workspace = true
