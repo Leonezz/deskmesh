@@ -7,5 +7,7 @@ repository.workspace = true
 
 [dependencies]
 deskmesh-protocol.workspace = true
+mdns-sd.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+tracing.workspace = true

@@ -1,18 +1,36 @@
+pub mod identity;
+pub mod pairing;
+pub mod trust_store;
+
 use deskmesh_protocol::{Arch, NodeId, OsKind, PairingCode};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use thiserror::Error;
+
+pub use identity::{NodeCertificate, fingerprint_from_cert_der};
+pub use pairing::{
+    ControllerPairer, DEFAULT_MAX_PAIRING_ATTEMPTS, DEFAULT_PAIRING_TTL_SECS, NodePairer,
+    PairChallenge, PairComplete, PairConfirm, PairInit, PairingTicket, generate_pairing_code,
+    unix_now_secs,
+};
+pub use trust_store::{FileTrustStore, InMemoryTrustStore};
 
 /// Errors raised during identity, pairing, or trust store operations.
 #[derive(Debug, Error)]
 pub enum CryptoError {
     #[error("peer not found in trust store: {0}")]
     PeerNotFound(NodeId),
+    #[error("key generation failed: {0}")]
+    KeyGeneration(String),
+    #[error("certificate error: {0}")]
+    Certificate(String),
+    #[error("pairing failed: {0}")]
+    PairingFailed(String),
     #[error("trust store I/O failure: {0}")]
     Io(String),
 }
 
-/// SHA-256 fingerprint of a node's long-term public key / certificate.
+/// SHA-256 fingerprint of a node's long-term X.509 certificate (lowercase hex).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Fingerprint(pub String);
@@ -79,11 +97,25 @@ pub trait TrustStore: Send + Sync {
     fn save_peer(&mut self, peer: TrustedPeer) -> Result<(), CryptoError>;
     fn remove_peer(&mut self, node_id: &NodeId) -> Result<(), CryptoError>;
     fn contains(&self, fingerprint: &Fingerprint) -> Result<bool, CryptoError>;
+    fn get_by_fingerprint(
+        &self,
+        fingerprint: &Fingerprint,
+    ) -> Result<Option<TrustedPeer>, CryptoError>;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_identity(id: &str, name: &str, os: OsKind, fp: &str) -> PeerIdentity {
+        PeerIdentity {
+            node_id: NodeId::new(id),
+            display_name: name.to_string(),
+            fingerprint: Fingerprint::new(fp),
+            os,
+            arch: Arch::X86_64,
+        }
+    }
 
     #[test]
     fn fingerprint_normalizes_and_formats_short_prefix() {
@@ -93,5 +125,146 @@ mod tests {
 
         let tiny = Fingerprint::new("ABCD");
         assert_eq!(tiny.short(), "abcd");
+    }
+
+    #[test]
+    fn ed25519_cert_persists_and_preserves_fingerprint() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let node_id = NodeId::new("node-win-01");
+
+        let first = NodeCertificate::load_or_generate(dir.path(), &node_id).expect("generate cert");
+        let reloaded = NodeCertificate::load_or_generate(dir.path(), &node_id).expect("reload cert");
+
+        assert_eq!(first.cert_der, reloaded.cert_der);
+        assert_eq!(first.fingerprint, reloaded.fingerprint);
+        assert_eq!(first.fingerprint.to_string().len(), 64);
+    }
+
+    #[test]
+    fn file_trust_store_atomic_roundtrip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("trusted_peers.json");
+        let mut store = FileTrustStore::load(&path).expect("load empty store");
+
+        let peer = TrustedPeer {
+            node_id: NodeId::new("win-01"),
+            display_name: "win-test".to_string(),
+            fingerprint: Fingerprint::new("deadbeef01234567"),
+            os: OsKind::Windows,
+            arch: Arch::X86_64,
+            paired_at_unix_secs: 1_700_000_000,
+        };
+
+        store.save_peer(peer.clone()).expect("save peer");
+        assert!(store.contains(&peer.fingerprint).expect("contains"));
+
+        let reloaded = FileTrustStore::load(&path).expect("reload store");
+        assert_eq!(reloaded.list_peers().expect("list"), vec![peer.clone()]);
+
+        let mut reloaded_mut = reloaded;
+        reloaded_mut.remove_peer(&peer.node_id).expect("remove peer");
+        assert!(!reloaded_mut.contains(&peer.fingerprint).expect("not contains"));
+    }
+
+    #[test]
+    fn spake2_pairing_happy_path() {
+        let code = generate_pairing_code();
+        let now = 1_700_000_000;
+        let mut ticket = PairingTicket::new(code.clone(), now);
+
+        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, "11".repeat(32).as_str());
+        let node_id = test_identity("win-01", "win-test", OsKind::Windows, "22".repeat(32).as_str());
+
+        let (mut controller, init) = ControllerPairer::start(&code, &controller_id);
+        let (node, challenge) = NodePairer::respond(
+            &mut ticket,
+            &node_id,
+            init,
+            &controller_id.fingerprint,
+            now + 10,
+        )
+        .expect("node respond");
+        let confirm = controller
+            .handle_challenge(challenge, &node_id.fingerprint)
+            .expect("controller handle challenge");
+        let (complete, trusted_controller) = node.verify_confirm(confirm).expect("node verify");
+        let trusted_node = controller
+            .verify_complete(complete)
+            .expect("controller verify complete");
+
+        assert_eq!(trusted_controller.fingerprint, controller_id.fingerprint);
+        assert_eq!(trusted_node.fingerprint, node_id.fingerprint);
+    }
+
+    #[test]
+    fn spake2_wrong_code_fails_and_decrements_attempts() {
+        let real_code = PairingCode::new("123456").expect("valid");
+        let wrong_code = PairingCode::new("654321").expect("valid");
+        let now = 1_700_000_000;
+        let mut ticket = PairingTicket::new(real_code, now);
+
+        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, "aa".repeat(32).as_str());
+        let node_id = test_identity("win-01", "win-test", OsKind::Windows, "bb".repeat(32).as_str());
+
+        let (mut controller, init) = ControllerPairer::start(&wrong_code, &controller_id);
+        let (node, challenge) = NodePairer::respond(
+            &mut ticket,
+            &node_id,
+            init,
+            &controller_id.fingerprint,
+            now,
+        )
+        .expect("node respond");
+        assert_eq!(ticket.attempts_remaining, DEFAULT_MAX_PAIRING_ATTEMPTS - 1);
+
+        let confirm = controller
+            .handle_challenge(challenge, &node_id.fingerprint)
+            .expect("controller computes MAC");
+        assert!(node.verify_confirm(confirm).is_err());
+    }
+
+    #[test]
+    fn spake2_mitm_cert_fingerprint_mismatch_is_rejected() {
+        let code = PairingCode::new("482913").expect("valid");
+        let now = 1_700_000_000;
+        let mut ticket = PairingTicket::new(code.clone(), now);
+
+        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, "11".repeat(32).as_str());
+        let node_id = test_identity("linux-01", "linux-test", OsKind::Linux, "22".repeat(32).as_str());
+        let attacker_fp = Fingerprint::new("99".repeat(32));
+
+        let (mut controller, init) = ControllerPairer::start(&code, &controller_id);
+        let (node, challenge) = NodePairer::respond(
+            &mut ticket,
+            &node_id,
+            init,
+            &controller_id.fingerprint,
+            now,
+        )
+        .expect("node respond");
+        assert!(controller.handle_challenge(challenge, &attacker_fp).is_err());
+        drop(node);
+    }
+
+    #[test]
+    fn spake2_expired_ticket_is_rejected() {
+        let code = PairingCode::new("705218").expect("valid");
+        let now = 1_700_000_000;
+        let mut ticket = PairingTicket::new(code.clone(), now);
+
+        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, "33".repeat(32).as_str());
+        let node_id = test_identity("linux-01", "linux-test", OsKind::Linux, "44".repeat(32).as_str());
+        let (_, init) = ControllerPairer::start(&code, &controller_id);
+
+        assert!(
+            NodePairer::respond(
+                &mut ticket,
+                &node_id,
+                init,
+                &controller_id.fingerprint,
+                now + DEFAULT_PAIRING_TTL_SECS + 1,
+            )
+            .is_err()
+        );
     }
 }

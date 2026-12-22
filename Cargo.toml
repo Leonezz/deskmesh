@@ -27,6 +27,18 @@ thiserror = "2"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+mdns-sd = "0.23.1"
+spake2 = "0.4.0"
+rcgen = "0.14.12"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls-pki-types = "1"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+sha2 = "0.11"
+hmac = "0.13"
+hex = "0.4"
+rand = "0.9"
+tempfile = "3"
 clap = { version = "4", features = ["derive"] }
 gpui-kit = "1.1.0"
 gpui_platform = "0.3.0"
