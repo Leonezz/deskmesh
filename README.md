@@ -66,7 +66,7 @@ deskmesh/
 │   └── mcp-server/             # Aggregated MCP server spec & transport config
 └── apps/
     ├── cli/                    # Unified headless binary (`deskmesh`)
-    └── desktop/                # Native Rust GPUI 0.3.0 app (`deskmesh-desktop`)
+    └── desktop/                # Native Rust GPUI app (`deskmesh-desktop`, `gpui-kit` + `gpui-component`)
 ```
 
 ---

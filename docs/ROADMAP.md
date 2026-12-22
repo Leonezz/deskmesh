@@ -11,7 +11,7 @@
 - [x] 编写 `README.md`、`docs/ARCHITECTURE.md`、`docs/PROTOCOL.md`、`docs/ROADMAP.md`
 - [x] 搭建 11 个成员的 Cargo Workspace（9 个核心库 + `apps/cli` + `apps/desktop`）
 - [x] 实现核心协议类型、基础单元测试与 `deskmesh` CLI 入口
-- [x] 实现 `deskmesh-desktop`（GPUI 0.3.0）深色双模式交互壳（Controller / Node + Kill Switch）
+- [x] 实现 `deskmesh-desktop`（`gpui-kit 1.1.0` + `gpui-component 1.1.0`）深/浅双色主题双模式交互壳（Controller / Node + Kill Switch）
 - [x] 配置 macOS / Linux / Windows 三平台 GitHub Actions CI
 
 ---

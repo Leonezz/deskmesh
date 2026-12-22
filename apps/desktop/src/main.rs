@@ -5,12 +5,24 @@ use deskmesh_node::KillSwitch;
 use deskmesh_protocol::{
     Arch, NodeId, NodeInfo, NodeStatus, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel,
 };
-use gpui::{
-    App, Context, IntoElement, SharedString, Window, WindowBounds, WindowOptions, div,
-    prelude::*, px, rgb, size,
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode,
+    alert::Alert,
+    button::{Button, ButtonVariants as _},
+    clipboard::Clipboard,
+    group_box::{GroupBox, GroupBoxVariants as _},
+    h_flex,
+    label::Label,
+    separator::Separator,
+    tab::{Tab, TabBar},
+    tag::Tag,
+    v_flex,
 };
+use gpui_kit::*;
 
 const PAIRING_CODE_POOL: &[&str] = &["482913", "705218", "193640", "854207", "316492"];
+const MCP_STDIO_COMMAND: &str = "deskmesh mcp --transport stdio";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppMode {
@@ -20,6 +32,7 @@ enum AppMode {
 
 struct DeskMeshApp {
     mode: AppMode,
+    theme_mode: ThemeMode,
     registry: NodeRegistry,
     selected_node_id: Option<NodeId>,
     kill_switch: KillSwitch,
@@ -65,6 +78,7 @@ impl DeskMeshApp {
 
         Self {
             mode: AppMode::Controller,
+            theme_mode: ThemeMode::Dark,
             registry,
             selected_node_id: Some(NodeId::new("win-test-01")),
             kill_switch: KillSwitch::new(),
@@ -94,132 +108,122 @@ impl DeskMeshApp {
         }
     }
 
+    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme_mode = match self.theme_mode {
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Dark,
+        };
+        Theme::change(self.theme_mode, Some(window), cx);
+        cx.notify();
+    }
+
     fn rotate_pairing_code(&mut self) {
         self.pairing_code_index = (self.pairing_code_index + 1) % PAIRING_CODE_POOL.len();
         self.pairing_code =
             PairingCode::new(PAIRING_CODE_POOL[self.pairing_code_index]).expect("valid pool code");
     }
 
+    fn status_tag(status: NodeStatus) -> Tag {
+        match status {
+            NodeStatus::Online => Tag::success().small().child(status.label()),
+            NodeStatus::Paused => Tag::warning().small().child(status.label()),
+            NodeStatus::Offline => Tag::secondary().small().child(status.label()),
+        }
+    }
+
     fn render_top_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let stopped = self.kill_switch.is_triggered();
-        let controller_active = self.mode == AppMode::Controller;
-        let node_active = self.mode == AppMode::Node;
+        let selected_tab = match self.mode {
+            AppMode::Controller => 0,
+            AppMode::Node => 1,
+        };
+        let is_dark = self.theme_mode == ThemeMode::Dark;
 
-        div()
-            .flex()
+        let kill_switch_btn = if stopped {
+            Button::new("kill-switch-btn")
+                .primary()
+                .small()
+                .icon(IconName::Play)
+                .label("Resume Control")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_kill_switch();
+                    cx.notify();
+                }))
+        } else {
+            Button::new("kill-switch-btn")
+                .danger()
+                .small()
+                .icon(IconName::OctagonAlert)
+                .label("Emergency Stop")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_kill_switch();
+                    cx.notify();
+                }))
+        };
+
+        h_flex()
+            .w_full()
             .items_center()
             .justify_between()
             .px_5()
             .py_3()
-            .bg(rgb(0x161922))
+            .bg(cx.theme().sidebar)
             .border_b_1()
-            .border_color(rgb(0x272c3a))
+            .border_color(cx.theme().border)
             .child(
-                div()
-                    .flex()
+                h_flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2p5()
                     .child(
-                        div()
-                            .text_base()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xf2f4f8))
-                            .child("DeskMesh"),
+                        Icon::new(IconName::Server)
+                            .size_4()
+                            .text_color(cx.theme().primary),
                     )
                     .child(
-                        div()
-                            .px_2()
-                            .py(px(2.0))
-                            .rounded_sm()
-                            .bg(rgb(0x242a38))
-                            .text_xs()
-                            .text_color(rgb(0x9aa4b2))
+                        Label::new("DeskMesh")
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        Tag::secondary()
+                            .small()
+                            .outline()
                             .child(format!("v{PROTOCOL_VERSION} · M0 Preview")),
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .p(px(3.0))
-                    .rounded_md()
-                    .bg(rgb(0x0f1117))
-                    .border_1()
-                    .border_color(rgb(0x272c3a))
-                    .child(
-                        div()
-                            .id("tab-controller")
-                            .px_3()
-                            .py_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_sm()
-                            .bg(if controller_active {
-                                rgb(0x2d3548)
-                            } else {
-                                rgb(0x0f1117)
-                            })
-                            .text_color(if controller_active {
-                                rgb(0xf2f4f8)
-                            } else {
-                                rgb(0x8892a6)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.mode = AppMode::Controller;
-                                cx.notify();
-                            }))
-                            .child("Controller"),
-                    )
-                    .child(
-                        div()
-                            .id("tab-node")
-                            .px_3()
-                            .py_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_sm()
-                            .bg(if node_active {
-                                rgb(0x2d3548)
-                            } else {
-                                rgb(0x0f1117)
-                            })
-                            .text_color(if node_active {
-                                rgb(0xf2f4f8)
-                            } else {
-                                rgb(0x8892a6)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.mode = AppMode::Node;
-                                cx.notify();
-                            }))
-                            .child("Node"),
-                    ),
-            )
-            .child(
-                div()
-                    .id("kill-switch-btn")
-                    .px_3()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .bg(if stopped {
-                        rgb(0x1f6f4a)
-                    } else {
-                        rgb(0xb42336)
-                    })
-                    .text_color(rgb(0xffffff))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_kill_switch();
+                TabBar::new("mode-tabs")
+                    .segmented()
+                    .selected_index(selected_tab)
+                    .on_click(cx.listener(|this, index, _, cx| {
+                        this.mode = if *index == 0 {
+                            AppMode::Controller
+                        } else {
+                            AppMode::Node
+                        };
                         cx.notify();
                     }))
-                    .child(if stopped {
-                        "Resume Control"
-                    } else {
-                        "Emergency Stop"
-                    }),
+                    .child(Tab::new().label("Controller"))
+                    .child(Tab::new().label("Node")),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("theme-toggle")
+                            .ghost()
+                            .small()
+                            .icon(if is_dark {
+                                IconName::Sun
+                            } else {
+                                IconName::Moon
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_theme(window, cx);
+                            })),
+                    )
+                    .child(kill_switch_btn),
             )
     }
 
@@ -229,340 +233,258 @@ impl DeskMeshApp {
         let selected = self.selected_node();
         let tools = core_tool_specs();
 
-        let mut paired_list = div().flex().flex_col().gap_2();
+        let mut paired_list = v_flex().gap_2();
         for node in paired_nodes {
             let is_selected = selected
                 .as_ref()
                 .is_some_and(|current| current.id == node.id);
             let node_id = node.id.clone();
-            let status_color = match node.status {
-                NodeStatus::Online => rgb(0x22c55e),
-                NodeStatus::Paused => rgb(0xf59e0b),
-                NodeStatus::Offline => rgb(0x64748b),
-            };
             let meta = format!("{} · {}", node.os.label(), node.arch.label());
+            let bg = if is_selected {
+                cx.theme().secondary
+            } else {
+                cx.theme().background
+            };
+            let border = if is_selected {
+                cx.theme().primary
+            } else {
+                cx.theme().border
+            };
 
             paired_list = paired_list.child(
-                div()
+                h_flex()
                     .id(SharedString::from(format!("node-{}", node.id.as_str())))
-                    .flex()
                     .items_center()
                     .justify_between()
                     .px_3()
-                    .py_2()
+                    .py_2p5()
                     .rounded_md()
                     .cursor_pointer()
-                    .bg(if is_selected {
-                        rgb(0x232938)
-                    } else {
-                        rgb(0x161922)
-                    })
+                    .bg(bg)
                     .border_1()
-                    .border_color(if is_selected {
-                        rgb(0x4c6ef5)
-                    } else {
-                        rgb(0x232836)
-                    })
+                    .border_color(border)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected_node_id = Some(node_id.clone());
                         cx.notify();
                     }))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
+                        v_flex()
+                            .gap_0p5()
                             .child(
-                                div()
-                                    .flex()
+                                h_flex()
                                     .items_center()
                                     .gap_2()
                                     .child(
-                                        div()
-                                            .size(px(8.0))
-                                            .rounded_full()
-                                            .bg(status_color),
+                                        Icon::new(IconName::Monitor)
+                                            .size_3p5()
+                                            .text_color(cx.theme().muted_foreground),
                                     )
                                     .child(
-                                        div()
+                                        Label::new(node.name)
                                             .text_sm()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(rgb(0xf2f4f8))
-                                            .child(node.name),
+                                            .font_weight(FontWeight::MEDIUM),
                                     ),
                             )
                             .child(
-                                div()
+                                Label::new(meta)
                                     .text_xs()
-                                    .text_color(rgb(0x8892a6))
-                                    .child(meta),
+                                    .text_color(cx.theme().muted_foreground),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x9aa4b2))
-                            .child(node.status.label()),
-                    ),
+                    .child(Self::status_tag(node.status)),
             );
         }
 
-        let mut discovered_list = div().flex().flex_col().gap_2();
+        let mut discovered_list = v_flex().gap_2();
         for peer in discovered_peers {
             discovered_list = discovered_list.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
+                v_flex()
+                    .gap_1p5()
                     .px_3()
-                    .py_2()
+                    .py_2p5()
                     .rounded_md()
-                    .bg(rgb(0x141720))
+                    .bg(cx.theme().background)
                     .border_1()
-                    .border_color(rgb(0x232836))
+                    .border_color(cx.theme().border)
                     .child(
-                        div()
-                            .flex()
+                        h_flex()
                             .items_center()
                             .justify_between()
+                            .child(Label::new(peer.name).text_sm())
                             .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(0xd0d7e2))
-                                    .child(peer.name),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(0x60a5fa))
-                                    .child("Pair (M1)"),
+                                Button::new(SharedString::from(format!(
+                                    "pair-{}",
+                                    peer.id.as_str()
+                                )))
+                                .outline()
+                                .xsmall()
+                                .label("Pair (M1)"),
                             ),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x7c8698))
-                            .child(format!(
-                                "{} · {} · fp:{}",
-                                peer.os.label(),
-                                peer.arch.label(),
-                                peer.short_fingerprint
-                            )),
+                        Label::new(format!(
+                            "{} · {} · fp:{}",
+                            peer.os.label(),
+                            peer.arch.label(),
+                            peer.short_fingerprint
+                        ))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
                     ),
             );
         }
 
-        let mut tool_pills = div().flex().flex_wrap().gap_2();
-        for tool in tools {
-            let badge_bg = if tool.read_only {
-                rgb(0x1b2b3a)
+        let mut tool_pills = h_flex().flex_wrap().gap_2();
+        for tool in &tools {
+            let tag = if tool.read_only {
+                Tag::info().outline().small().child(tool.name)
             } else {
-                rgb(0x2b2238)
+                Tag::primary().outline().small().child(tool.name)
             };
-            let badge_fg = if tool.read_only {
-                rgb(0x7dd3fc)
-            } else {
-                rgb(0xd8b4fe)
-            };
-            tool_pills = tool_pills.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(badge_bg)
-                    .border_1()
-                    .border_color(rgb(0x2f3648))
-                    .text_xs()
-                    .text_color(badge_fg)
-                    .child(tool.name),
-            );
+            tool_pills = tool_pills.child(tag);
         }
 
         let detail_panel = if let Some(node) = selected {
-            div()
-                .flex()
-                .flex_col()
+            v_flex()
                 .gap_4()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .p_4()
-                        .rounded_lg()
-                        .bg(rgb(0x161922))
-                        .border_1()
-                        .border_color(rgb(0x272c3a))
+                    GroupBox::new()
+                        .outline()
+                        .title(node.name.clone())
                         .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_4()
                                 .child(
-                                    div()
-                                        .text_lg()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(0xf2f4f8))
-                                        .child(node.name),
+                                    v_flex()
+                                        .gap_1()
+                                        .child(
+                                            Label::new(format!(
+                                                "ID: {} · {} ({})",
+                                                node.id.as_str(),
+                                                node.os.label(),
+                                                node.arch.label()
+                                            ))
+                                            .text_sm(),
+                                        )
+                                        .child(
+                                            Label::new(format!(
+                                                "Address: {} · Resolution: {}",
+                                                node.address.as_deref().unwrap_or("unassigned"),
+                                                node.resolution.as_deref().unwrap_or("unknown")
+                                            ))
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground),
+                                        ),
                                 )
                                 .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(0x8892a6))
-                                        .child(format!(
-                                            "ID: {} · {} ({}) · {}",
-                                            node.id.as_str(),
-                                            node.os.label(),
-                                            node.arch.label(),
-                                            node.address.as_deref().unwrap_or("unassigned")
-                                        )),
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Tag::secondary()
+                                                .outline()
+                                                .small()
+                                                .child(node.permission.label()),
+                                        )
+                                        .child(Self::status_tag(node.status)),
                                 ),
-                        )
+                        ),
+                )
+                .child(
+                    GroupBox::new()
+                        .outline()
+                        .title("Unified MCP Endpoint")
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
+                            v_flex()
                                 .gap_2()
                                 .child(
-                                    div()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .bg(rgb(0x242a38))
-                                        .text_xs()
-                                        .text_color(rgb(0xcbd5e1))
-                                        .child(node.permission.label()),
+                                    h_flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_3()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .bg(cx.theme().secondary)
+                                        .border_1()
+                                        .border_color(cx.theme().border)
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    Icon::new(IconName::Terminal)
+                                                        .size_4()
+                                                        .text_color(cx.theme().primary),
+                                                )
+                                                .child(Label::new(MCP_STDIO_COMMAND).text_sm()),
+                                        )
+                                        .child(
+                                            Clipboard::new("copy-mcp-cmd")
+                                                .value(MCP_STDIO_COMMAND)
+                                                .tooltip("Copy MCP command"),
+                                        ),
                                 )
                                 .child(
-                                    div()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_sm()
-                                        .bg(match node.status {
-                                            NodeStatus::Online => rgb(0x123824),
-                                            NodeStatus::Paused => rgb(0x422c10),
-                                            NodeStatus::Offline => rgb(0x242a38),
-                                        })
-                                        .text_xs()
-                                        .text_color(match node.status {
-                                            NodeStatus::Online => rgb(0x4ade80),
-                                            NodeStatus::Paused => rgb(0xfbbf24),
-                                            NodeStatus::Offline => rgb(0x94a3b8),
-                                        })
-                                        .child(node.status.label()),
+                                    Label::new(format!(
+                                        "Discovery: {MDNS_SERVICE_TYPE} · QUIC port: {DEFAULT_QUIC_PORT}/udp"
+                                    ))
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground),
                                 ),
                         ),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .p_4()
-                        .rounded_lg()
-                        .bg(rgb(0x161922))
-                        .border_1()
-                        .border_color(rgb(0x272c3a))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(0x9aa4b2))
-                                .child("UNIFIED MCP ENDPOINT (SINGLE SERVER FOR ALL NODES)"),
-                        )
-                        .child(
-                            div()
-                                .p_3()
-                                .rounded_md()
-                                .bg(rgb(0x0d1016))
-                                .border_1()
-                                .border_color(rgb(0x232836))
-                                .text_sm()
-                                .text_color(rgb(0x93c5fd))
-                                .child("deskmesh mcp --transport stdio"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(0x7c8698))
-                                .child(format!(
-                                    "Discovery: {MDNS_SERVICE_TYPE} · QUIC port: {DEFAULT_QUIC_PORT}/udp"
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .p_4()
-                        .rounded_lg()
-                        .bg(rgb(0x161922))
-                        .border_1()
-                        .border_color(rgb(0x272c3a))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(0x9aa4b2))
-                                .child("REGISTERED MCP TOOLS (9 CORE TOOLS)"),
-                        )
+                    GroupBox::new()
+                        .outline()
+                        .title(format!("Registered MCP Tools ({} Core Tools)", tools.len()))
                         .child(tool_pills),
                 )
         } else {
-            div()
-                .p_4()
-                .rounded_lg()
-                .bg(rgb(0x161922))
-                .text_sm()
-                .text_color(rgb(0x8892a6))
-                .child("No paired nodes yet. Pair a node discovered on your LAN.")
+            v_flex().child(Alert::info(
+                "no-paired-nodes",
+                "No paired nodes yet. Pair a node discovered on your LAN.",
+            ))
         };
 
-        div()
-            .flex()
+        h_flex()
             .flex_1()
             .size_full()
+            .items_stretch()
             .child(
-                div()
-                    .w(px(280.0))
-                    .flex()
-                    .flex_col()
-                    .gap_5()
+                v_flex()
+                    .w(px(296.0))
+                    .gap_4()
                     .p_4()
-                    .bg(rgb(0x12151c))
-                    .border_r_1()
-                    .border_color(rgb(0x232836))
+                    .bg(cx.theme().sidebar)
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        v_flex()
                             .gap_2()
                             .child(
-                                div()
+                                Label::new("PAIRED NODES (PREVIEW)")
                                     .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0x8892a6))
-                                    .child("PAIRED NODES (PREVIEW)"),
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().muted_foreground),
                             )
                             .child(paired_list),
                     )
+                    .child(Separator::horizontal())
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        v_flex()
                             .gap_2()
                             .child(
-                                div()
+                                Label::new("LAN DISCOVERED (PREVIEW)")
                                     .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0x8892a6))
-                                    .child("LAN DISCOVERED (PREVIEW)"),
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().muted_foreground),
                             )
                             .child(discovered_list),
                     ),
             )
-            .child(div().flex_1().p_5().child(detail_panel))
+            .child(Separator::vertical())
+            .child(v_flex().flex_1().p_5().child(detail_panel))
     }
 
     fn render_node_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -572,146 +494,92 @@ impl DeskMeshApp {
 
         let permission_btn = |label: &'static str, level: PermissionLevel, id: &'static str| {
             let active = current_perm == level;
-            div()
-                .id(id)
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .cursor_pointer()
-                .text_sm()
-                .bg(if active {
-                    rgb(0x2d3548)
-                } else {
-                    rgb(0x10131a)
-                })
-                .border_1()
-                .border_color(if active {
-                    rgb(0x4c6ef5)
-                } else {
-                    rgb(0x272c3a)
-                })
-                .text_color(if active {
-                    rgb(0xf2f4f8)
-                } else {
-                    rgb(0x8892a6)
-                })
+            let button = Button::new(id)
+                .small()
+                .label(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.permission = level;
                     cx.notify();
-                }))
-                .child(label)
+                }));
+
+            if active {
+                button.primary()
+            } else {
+                button.outline()
+            }
         };
 
-        let check_row = |title: &'static str, detail: &'static str| {
-            div()
-                .flex()
+        let check_row = |title: &'static str, tag: Tag| {
+            h_flex()
                 .items_center()
                 .justify_between()
                 .py_2()
-                .border_b_1()
-                .border_color(rgb(0x232836))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(0xd0d7e2))
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(0x8892a6))
-                        .child(detail),
-                )
+                .child(Label::new(title).text_sm())
+                .child(tag)
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .gap_5()
+        v_flex()
             .flex_1()
+            .gap_5()
             .p_6()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .p_5()
-                    .rounded_lg()
-                    .bg(rgb(0x161922))
-                    .border_1()
-                    .border_color(rgb(0x272c3a))
+                GroupBox::new()
+                    .outline()
+                    .title("One-Time Pairing Code (SPAKE2 · M1)")
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_4()
                             .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0x9aa4b2))
-                                    .child("ONE-TIME PAIRING CODE (SPAKE2 · M1)"),
+                                v_flex()
+                                    .gap_1p5()
+                                    .child(
+                                        Label::new(code_display)
+                                            .text_3xl()
+                                            .font_weight(FontWeight::BOLD),
+                                    )
+                                    .child(
+                                        Label::new(if stopped {
+                                            "Emergency Stop active — remote control suspended."
+                                        } else {
+                                            "Ready to advertise on LAN once M1 discovery is enabled."
+                                        })
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground),
+                                    ),
                             )
                             .child(
-                                div()
-                                    .text_3xl()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(rgb(0xf2f4f8))
-                                    .child(code_display),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(0x7c8698))
-                                    .child(if stopped {
-                                        "Emergency Stop active — remote control suspended."
-                                    } else {
-                                        "Ready to advertise on LAN once M1 discovery is enabled."
-                                    }),
+                                Button::new("regen-code-btn")
+                                    .outline()
+                                    .icon(IconName::RefreshCw)
+                                    .label("Regenerate Code")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.rotate_pairing_code();
+                                        cx.notify();
+                                    })),
                             ),
-                    )
-                    .child(
-                        div()
-                            .id("regen-code-btn")
-                            .px_4()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(rgb(0x242a38))
-                            .border_1()
-                            .border_color(rgb(0x363e52))
-                            .text_sm()
-                            .text_color(rgb(0xf2f4f8))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.rotate_pairing_code();
-                                cx.notify();
-                            }))
-                            .child("Regenerate Code"),
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_5()
-                    .rounded_lg()
-                    .bg(rgb(0x161922))
-                    .border_1()
-                    .border_color(rgb(0x272c3a))
+                GroupBox::new()
+                    .outline()
+                    .title("Local Permission Tier")
                     .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x9aa4b2))
-                            .child("LOCAL PERMISSION TIER"),
-                    )
-                    .child(
-                        div()
-                            .flex()
+                        h_flex()
+                            .items_center()
                             .gap_2()
+                            .child(
+                                Icon::new(IconName::Shield)
+                                    .size_4()
+                                    .text_color(cx.theme().primary),
+                            )
                             .child(permission_btn("ReadOnly", PermissionLevel::ReadOnly, "perm-ro"))
-                            .child(permission_btn("TestMode", PermissionLevel::TestMode, "perm-test"))
+                            .child(permission_btn(
+                                "TestMode",
+                                PermissionLevel::TestMode,
+                                "perm-test",
+                            ))
                             .child(permission_btn(
                                 "FullControl",
                                 PermissionLevel::FullControl,
@@ -720,68 +588,72 @@ impl DeskMeshApp {
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_5()
-                    .rounded_lg()
-                    .bg(rgb(0x161922))
-                    .border_1()
-                    .border_color(rgb(0x272c3a))
+                GroupBox::new()
+                    .outline()
+                    .title("Platform Environment Checklist")
                     .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x9aa4b2))
-                            .child("PLATFORM ENVIRONMENT CHECKLIST"),
-                    )
-                    .child(check_row(
-                        "macOS Screen Recording & Accessibility",
-                        "Checked in M3 gui-engine",
-                    ))
-                    .child(check_row(
-                        "Windows Session 0 / UAC Worker Split",
-                        "Scheduled for M4",
-                    ))
-                    .child(check_row(
-                        "Linux X11 / Wayland Portal restore_token",
-                        "Scheduled for M3",
-                    )),
+                        v_flex()
+                            .child(check_row(
+                                "macOS Screen Recording & Accessibility",
+                                Tag::info().outline().small().child("M3 gui-engine"),
+                            ))
+                            .child(Separator::horizontal())
+                            .child(check_row(
+                                "Windows Session 0 / UAC Worker Split",
+                                Tag::warning().outline().small().child("M4 hardening"),
+                            ))
+                            .child(Separator::horizontal())
+                            .child(check_row(
+                                "Linux X11 / Wayland Portal restore_token",
+                                Tag::info().outline().small().child("M3 gui-engine"),
+                            )),
+                    ),
             )
     }
 }
 
 impl Render for DeskMeshApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stopped = self.kill_switch.is_triggered();
         let body = match self.mode {
             AppMode::Controller => self.render_controller_view(cx).into_any_element(),
             AppMode::Node => self.render_node_view(cx).into_any_element(),
         };
 
-        div()
-            .flex()
-            .flex_col()
+        let mut root = v_flex()
             .size_full()
-            .bg(rgb(0x0f1117))
-            .text_color(rgb(0xf2f4f8))
-            .child(self.render_top_bar(cx))
-            .child(body)
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(self.render_top_bar(cx));
+
+        if stopped {
+            root = root.child(
+                Alert::error(
+                    "emergency-stop-banner",
+                    "Emergency Stop is active. All remote commands, file transfers, and UI actions are suspended.",
+                )
+                .banner(),
+            );
+        }
+
+        root.child(body)
     }
 }
 
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
-        let bounds = gpui::Bounds::centered(None, size(px(1040.0), px(680.0)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            ..Default::default()
-        };
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(|cx: &mut App| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
 
-        let open = cx.open_window(options, |_, cx| cx.new(|_| DeskMeshApp::new()));
-        cx.spawn(async move |_| {
-            open.await.expect("failed to open DeskMesh window");
-        })
-        .detach();
-    });
+            let bounds = Bounds::centered(None, size(px(1080.0), px(700.0)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            };
+
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| DeskMeshApp::new()))
+                .detach_and_log_err(cx);
+        });
 }

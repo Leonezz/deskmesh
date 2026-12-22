@@ -52,7 +52,7 @@ deskmesh-crypto     ──▶ deskmesh-protocol
 | `crates/controller` | `deskmesh-controller` | 主控端运行时、`NodeRegistry`（已配对/已发现）、本地 IPC 服务 | `tokio`, `tracing` |
 | `crates/mcp-server` | `deskmesh-mcp` | 聚合 MCP 工具注册表与 `stdio` / `streamable-http` 适配层 | `rmcp`, `schemars` |
 | `apps/cli` | `deskmesh` | 统一无头命令行入口（`node` / `controller` / `mcp` / `pair` / `status`） | `clap` |
-| `apps/desktop` | `deskmesh-desktop` | GPUI 0.3.0 原生桌面主控台与被控面板 | `gpui`, `gpui_platform` (后续可选 `gpui-component`) |
+| `apps/desktop` | `deskmesh-desktop` | GPUI 桌面主控台与被控面板（基于 `gpui-kit` + `gpui-component`） | `gpui-kit` 1.1.0, `gpui-component` 1.1.0, `gpui-kit-assets` 1.1.0 |
 
 > **注（M0 原则）**：骨架阶段仅引入轻量基础依赖，避免在尚未接线的阶段引入重型原生编译依赖，确保 macOS / Linux / Windows 三端 CI 编译快且零警告。`mdns-sd`、`quinn`、`spake2`、`rcgen`、`portable-pty`、`rmcp` 等按里程碑 M1–M3 逐批接入。
 
@@ -91,7 +91,7 @@ deskmesh-crypto     ──▶ deskmesh-protocol
 - **文本输入防乱码**：避免逐键模拟敲入字符串（易被中文输入法吞字进候选框），优先使用 UI 无障碍树 `ValuePattern`，其次采用 **备份剪贴板 → 写入 UTF-8 文本 → 触发 Paste 快捷键 → 恢复剪贴板**。
 - **UI 树盲区降级**：当目标窗口为自绘界面（游戏、Flutter 等）导致可交互控件极少时，自动降级为压缩截图 + 坐标/视觉模式。
 
-### 4.4 GPUI 桌面端与未来组件扩展
-- `apps/desktop` 基于 `gpui = "0.3.0"` 与 `gpui_platform = "0.3.0"` 构建。
-- 平台特征按目标条件启用：macOS 启用 `font-kit`，Linux 启用 `x11` 与 `wayland`，Windows 使用默认 Win32 + DirectWrite 后端。
-- M1–M2 随着表格、输入框、对话框等复杂交互增加，可平滑引入 `gpui-component` 统一主题与控件库。
+### 4.4 GPUI 桌面端与组件库
+- `apps/desktop` 基于 **`gpui-kit = "1.1.0"`**（统一打包 `gpui = "0.3.0"`、`gpui-base = "1.1.0"`、`gpui-component = "1.1.0"` 与 `gpui-kit-assets = "1.1.0"` 内置图标与主题）构建。
+- 通过 `gpui_kit::open_window` 自动挂载 `Root` 容器以支持弹出层、提示框和主题上下文传播，使用 `ActiveTheme` 令牌支持深/浅色实时切换。
+- 平台特征按目标条件统一到 `gpui_platform = "0.3.0"`：macOS 启用 `font-kit` 与 `runtime_shaders`，Linux 启用 `x11` 与 `wayland`，Windows 使用默认 Win32 + DirectWrite 后端。
