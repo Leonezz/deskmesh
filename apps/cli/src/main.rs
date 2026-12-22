@@ -1,3 +1,5 @@
+mod update;
+
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 use deskmesh_controller::{
@@ -88,6 +90,33 @@ enum Command {
     Audit {
         #[command(subcommand)]
         action: AuditAction,
+    },
+    /// Self-update the DeskMesh binary from a local/LAN file or GitHub Releases
+    Update {
+        /// Local binary path pushed over LAN for offline OTA update
+        #[arg(long)]
+        from_file: Option<PathBuf>,
+        /// Optional expected SHA-256 hex digest when using --from-file
+        #[arg(long)]
+        sha256: Option<String>,
+        /// Download and install the latest (or --tag) release from GitHub Releases
+        #[arg(long)]
+        from_github: bool,
+        /// Check the latest GitHub release tag without installing
+        #[arg(long)]
+        check: bool,
+        /// GitHub repository in owner/name format
+        #[arg(long, default_value = "Leonezz/deskmesh")]
+        repo: String,
+        /// Specific GitHub release tag (e.g. v0.2.0)
+        #[arg(long)]
+        tag: Option<String>,
+        /// Override destination binary path (defaults to current executable)
+        #[arg(long)]
+        target_bin: Option<PathBuf>,
+        /// Restart the local background node service after updating
+        #[arg(long)]
+        restart_service: bool,
     },
 }
 
@@ -308,6 +337,67 @@ async fn main() -> Result<()> {
                 }
             }
         },
+        Command::Update {
+            from_file,
+            sha256,
+            from_github,
+            check,
+            repo,
+            tag,
+            target_bin,
+            restart_service,
+        } => {
+            if check {
+                let (latest_tag, asset_url) = update::check_github_latest(&repo)?;
+                println!("Current version : v{PROTOCOL_VERSION}");
+                println!("Latest release  : {latest_tag}");
+                match asset_url {
+                    Some(url) => println!("Platform asset  : {url}"),
+                    None => println!("Platform asset  : not found for {}/{}", std::env::consts::OS, std::env::consts::ARCH),
+                }
+                return Ok(());
+            }
+
+            let target = match target_bin {
+                Some(path) => path,
+                None => std::env::current_exe()?,
+            };
+
+            if let Some(file_path) = from_file {
+                let report = update::apply_binary_update(
+                    &file_path,
+                    &target,
+                    sha256.as_deref(),
+                )?;
+                println!(
+                    "Updated {} ({} bytes, sha256:{})",
+                    report.target_bin.display(),
+                    report.bytes,
+                    report.sha256
+                );
+                if let Some(bak) = report.backup_path {
+                    println!("Backup saved at {}", bak.display());
+                }
+            } else if from_github {
+                let (release_tag, report) =
+                    update::update_from_github(&repo, tag.as_deref(), &target)?;
+                println!(
+                    "Updated {} to {release_tag} ({} bytes, sha256:{})",
+                    report.target_bin.display(),
+                    report.bytes,
+                    report.sha256
+                );
+                if let Some(bak) = report.backup_path {
+                    println!("Backup saved at {}", bak.display());
+                }
+            } else {
+                anyhow::bail!("specify one of --check, --from-file <PATH>, or --from-github");
+            }
+
+            if restart_service {
+                update::restart_local_service()?;
+            }
+        }
     }
 
     Ok(())

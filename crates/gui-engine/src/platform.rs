@@ -3,11 +3,145 @@ use crate::overlay::{downscale_and_encode_png, encode_base64_png};
 use crate::{GuiEngine, GuiError, ObserveMode, ScreenObservation, UiAction};
 use std::process::Command;
 
+/// Ordered Linux screenshot backend preference based on `XDG_SESSION_TYPE`.
+pub fn linux_capture_order(session_type: &str) -> &'static [&'static str] {
+    if session_type.eq_ignore_ascii_case("wayland") {
+        &["grim", "gnome-screenshot", "xdg-portal", "scrot", "import"]
+    } else {
+        &["scrot", "import", "gnome-screenshot", "grim", "xdg-portal"]
+    }
+}
+
+/// Convert a `file://` URI returned by `xdg-desktop-portal` Screenshot into a local path.
+pub fn parse_portal_screenshot_uri(uri: &str) -> Option<String> {
+    let trimmed = uri.trim();
+    let rest = trimmed.strip_prefix("file://")?;
+    let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !path_part.starts_with('/') {
+        return None;
+    }
+    let bytes = path_part.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn try_capture_xdg_portal(dest: &std::path::Path) -> bool {
+    const SCRIPT: &str = r#"
+import sys
+try:
+    import gi
+    from gi.repository import Gio, GLib
+except Exception:
+    sys.exit(1)
+
+loop = GLib.MainLoop()
+result = {"uri": None}
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+def on_response(conn, sender, path, iface, signal, params, user_data):
+    code, details = params.unpack()
+    if code == 0 and "uri" in details:
+        result["uri"] = details["uri"]
+    loop.quit()
+
+def on_timeout():
+    loop.quit()
+    return False
+
+proxy = Gio.DBusProxy.new_sync(
+    bus,
+    Gio.DBusProxyFlags.NONE,
+    None,
+    "org.freedesktop.portal.Desktop",
+    "/org/freedesktop/portal/desktop",
+    "org.freedesktop.portal.Screenshot",
+    None,
+)
+
+handle = proxy.call_sync(
+    "Screenshot",
+    GLib.Variant("(sa{sv})", ("", {"interactive": GLib.Variant("b", False)})),
+    Gio.DBusCallFlags.NONE,
+    5000,
+    None,
+).unpack()[0]
+
+sub = bus.signal_subscribe(
+    "org.freedesktop.portal.Desktop",
+    "org.freedesktop.portal.Request",
+    "Response",
+    handle,
+    None,
+    Gio.DBusSignalFlags.NONE,
+    on_response,
+    None,
+)
+GLib.timeout_add(5000, on_timeout)
+loop.run()
+bus.signal_unsubscribe(sub)
+
+if result["uri"]:
+    print(result["uri"])
+    sys.exit(0)
+sys.exit(2)
+"#;
+
+    let Ok(output) = Command::new("python3").args(["-c", SCRIPT]).output() else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let Some(local_path) = parse_portal_screenshot_uri(&stdout) else {
+        return false;
+    };
+    let copied = std::fs::copy(&local_path, dest).is_ok();
+    let _ = std::fs::remove_file(&local_path);
+    copied
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn query_x11_display_geometry() -> (u32, u32) {
+    let Ok(output) = Command::new("xdotool").arg("getdisplaygeometry").output() else {
+        return (1920, 1080);
+    };
+    if !output.status.success() {
+        return (1920, 1080);
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut parts = text.split_whitespace();
+    if let (Some(w), Some(h)) = (parts.next(), parts.next()) {
+        if let (Ok(width), Ok(height)) = (w.parse::<u32>(), h.parse::<u32>()) {
+            if width > 0 && height > 0 {
+                return (width, height);
+            }
+        }
+    }
+    (1920, 1080)
+}
+
 /// Default host OS `GuiEngine` implementation.
 ///
 /// - **macOS**: `screencapture` + AppleScript (`osascript`) + `pbcopy`/`pbpaste`
 /// - **Windows**: PowerShell/.NET `System.Drawing` + `UIAutomationClient` + `SendInput`
-/// - **Linux**: X11 (`scrot`/`import` + `xdotool`) with Wayland Portal token awareness
+/// - **Linux**: X11 (`scrot`/`import` + `xdotool`) and Wayland (`grim` / `gnome-screenshot` / `xdg-desktop-portal`)
 #[derive(Default)]
 pub struct LocalGuiEngine;
 
@@ -37,20 +171,47 @@ impl LocalGuiEngine {
 
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            let ok = Command::new("scrot")
-                .arg(tmp.to_str().unwrap_or(""))
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-                || Command::new("import")
-                    .args(["-window", "root", tmp.to_str().unwrap_or("")])
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false);
-            if !ok {
-                return Err(GuiError::Unavailable(
-                    "no X11 capture tool succeeded (install scrot or imagemagick)".to_string(),
-                ));
+            let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+            let order = linux_capture_order(&session_type);
+            let tmp_str = tmp.to_str().unwrap_or("");
+            let mut captured = false;
+
+            for backend in order {
+                let _ = std::fs::remove_file(&tmp);
+                let ok = match *backend {
+                    "grim" => Command::new("grim")
+                        .arg(tmp_str)
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false),
+                    "gnome-screenshot" => Command::new("gnome-screenshot")
+                        .args(["-f", tmp_str])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false),
+                    "xdg-portal" => try_capture_xdg_portal(&tmp),
+                    "scrot" => Command::new("scrot")
+                        .args(["-o", tmp_str])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false),
+                    "import" => Command::new("import")
+                        .args(["-window", "root", tmp_str])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false),
+                    _ => false,
+                };
+                if ok && std::fs::metadata(&tmp).map(|m| m.len() > 0).unwrap_or(false) {
+                    captured = true;
+                    break;
+                }
+            }
+
+            if !captured {
+                return Err(GuiError::Unavailable(format!(
+                    "no Linux capture backend succeeded (session={session_type:?}, tried={order:?})"
+                )));
             }
         }
 
@@ -194,7 +355,8 @@ impl GuiEngine for LocalGuiEngine {
                 };
                 #[cfg(all(unix, not(target_os = "macos")))]
                 {
-                    let (px, py) = crate::parsers::normalized_to_physical(nx, ny, 1920, 1080);
+                    let (w, h) = query_x11_display_geometry();
+                    let (px, py) = crate::parsers::normalized_to_physical(nx, ny, w, h);
                     let status = Command::new("xdotool")
                         .args(["mousemove", &px.to_string(), &py.to_string(), "click", "1"])
                         .status()
@@ -226,5 +388,43 @@ impl GuiEngine for LocalGuiEngine {
                 "drag action requires interactive desktop helper".to_string(),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_capture_order_prefers_session_native_backends() {
+        assert_eq!(
+            linux_capture_order("wayland"),
+            &["grim", "gnome-screenshot", "xdg-portal", "scrot", "import"]
+        );
+        assert_eq!(
+            linux_capture_order("Wayland"),
+            &["grim", "gnome-screenshot", "xdg-portal", "scrot", "import"]
+        );
+        assert_eq!(
+            linux_capture_order("x11"),
+            &["scrot", "import", "gnome-screenshot", "grim", "xdg-portal"]
+        );
+        assert_eq!(
+            linux_capture_order(""),
+            &["scrot", "import", "gnome-screenshot", "grim", "xdg-portal"]
+        );
+    }
+
+    #[test]
+    fn parse_portal_screenshot_uri_decodes_file_uris() {
+        assert_eq!(
+            parse_portal_screenshot_uri("file:///home/zhuwenq/Pictures/Shot%2001.png\n"),
+            Some("/home/zhuwenq/Pictures/Shot 01.png".to_string())
+        );
+        assert_eq!(
+            parse_portal_screenshot_uri("file://localhost/tmp/test.png"),
+            Some("/tmp/test.png".to_string())
+        );
+        assert_eq!(parse_portal_screenshot_uri("https://example.com/a.png"), None);
     }
 }

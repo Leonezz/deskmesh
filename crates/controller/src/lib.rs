@@ -5,8 +5,8 @@ pub use audit::{AuditEntry, AuditLog};
 use deskmesh_crypto::{FileTrustStore, NodeCertificate, PeerIdentity, TrustStore};
 use deskmesh_discovery::{DiscoveredPeer, DiscoveryBackend, DiscoveryEvent, ManualDiscovery, MdnsDiscovery};
 use deskmesh_protocol::{
-    Arch, ControlRequest, DiscoveredPeerDto, IpcRequest, IpcResponse, NodeId,
-    NodeInfo, NodeStatus, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel,
+    Arch, ControlRequest, ControlResponse, DiscoveredPeerDto, IpcRequest, IpcResponse, NodeId,
+    NodeInfo, NodeStatus, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel, UiActionDto,
 };
 use deskmesh_transport::{
     ControlSession, QuicControllerClient, default_controller_ipc_path, serve_ipc,
@@ -389,11 +389,28 @@ impl ControllerService {
                 },
             },
             IpcRequest::PairNode { addr, code } => match self.pair_node(&addr, &code).await {
-                Ok(node) => IpcResponse::Paired { node },
-                Err(err) => IpcResponse::Error {
-                    code: "pair_failed".to_string(),
-                    message: err.to_string(),
-                },
+                Ok(node) => {
+                    self.audit.record(
+                        "pair_node",
+                        Some(node.name.clone()),
+                        true,
+                        format!("paired {} @ {addr}", node.id),
+                    );
+                    IpcResponse::Paired { node }
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    self.audit.record(
+                        "pair_node",
+                        Some(addr),
+                        false,
+                        truncate_summary(&msg, 160),
+                    );
+                    IpcResponse::Error {
+                        code: "pair_failed".to_string(),
+                        message: msg,
+                    }
+                }
             },
             IpcRequest::SetEmergencyStop { active } => {
                 self.registry.write().await.set_emergency_stop(active);
@@ -407,6 +424,12 @@ impl ControllerService {
                 for session in sessions {
                     let _ = session.request(&rpc).await;
                 }
+                self.audit.record(
+                    "set_emergency_stop",
+                    None,
+                    true,
+                    if active { "activated" } else { "cleared" },
+                );
                 IpcResponse::Ack
             }
             IpcRequest::ExecCommand {
@@ -416,16 +439,28 @@ impl ControllerService {
                 timeout_secs,
                 env,
             } => {
-                self.forward_control(
-                    &node,
-                    ControlRequest::ExecCommand {
-                        command,
-                        cwd,
-                        timeout_secs,
-                        env,
-                    },
-                )
-                .await
+                let cmd_summary = truncate_summary(&command, 120);
+                let resp = self
+                    .forward_control(
+                        &node,
+                        ControlRequest::ExecCommand {
+                            command,
+                            cwd,
+                            timeout_secs,
+                            env,
+                        },
+                    )
+                    .await;
+                let ok = ipc_response_ok(&resp);
+                let detail = match &resp {
+                    IpcResponse::Control {
+                        response: ControlResponse::CommandResult { exit_code, .. },
+                    } => format!("{cmd_summary} (exit {exit_code})"),
+                    _ => format!("{cmd_summary} ({})", ipc_error_summary(&resp)),
+                };
+                self.audit
+                    .record("exec_command", Some(node), ok, detail);
+                resp
             }
             IpcRequest::ProcessStart {
                 node,
@@ -433,8 +468,20 @@ impl ControllerService {
                 cwd,
                 env,
             } => {
-                self.forward_control(&node, ControlRequest::ProcessStart { command, cwd, env })
-                    .await
+                let cmd_summary = truncate_summary(&command, 120);
+                let resp = self
+                    .forward_control(&node, ControlRequest::ProcessStart { command, cwd, env })
+                    .await;
+                let ok = ipc_response_ok(&resp);
+                let detail = match &resp {
+                    IpcResponse::Control {
+                        response: ControlResponse::ProcessStarted { process_id, .. },
+                    } => format!("{cmd_summary} (pid={process_id})"),
+                    _ => format!("{cmd_summary} ({})", ipc_error_summary(&resp)),
+                };
+                self.audit
+                    .record("process_start", Some(node), ok, detail);
+                resp
             }
             IpcRequest::ProcessPoll {
                 node,
@@ -455,20 +502,64 @@ impl ControllerService {
                 process_id,
                 force,
             } => {
-                self.forward_control(&node, ControlRequest::ProcessKill { process_id, force })
-                    .await
+                let resp = self
+                    .forward_control(
+                        &node,
+                        ControlRequest::ProcessKill {
+                            process_id: process_id.clone(),
+                            force,
+                        },
+                    )
+                    .await;
+                let ok = ipc_response_ok(&resp);
+                let detail = if ok {
+                    format!("pid={process_id} force={force}")
+                } else {
+                    format!("pid={process_id} force={force} ({})", ipc_error_summary(&resp))
+                };
+                self.audit
+                    .record("process_kill", Some(node), ok, detail);
+                resp
             }
             IpcRequest::ScreenObserve {
                 node,
                 mode,
                 max_width,
             } => {
-                self.forward_control(&node, ControlRequest::ScreenObserve { mode, max_width })
-                    .await
+                let resp = self
+                    .forward_control(&node, ControlRequest::ScreenObserve { mode, max_width })
+                    .await;
+                let ok = ipc_response_ok(&resp);
+                let detail = match &resp {
+                    IpcResponse::Control {
+                        response: ControlResponse::Observation { observation },
+                    } => format!(
+                        "mode={mode:?} max_width={max_width:?} {}x{}",
+                        observation.width, observation.height
+                    ),
+                    _ => format!(
+                        "mode={mode:?} max_width={max_width:?} ({})",
+                        ipc_error_summary(&resp)
+                    ),
+                };
+                self.audit
+                    .record("screen_observe", Some(node), ok, detail);
+                resp
             }
             IpcRequest::UiAction { node, action } => {
-                self.forward_control(&node, ControlRequest::UiAction { action })
-                    .await
+                let action_summary = summarize_ui_action(&action);
+                let resp = self
+                    .forward_control(&node, ControlRequest::UiAction { action })
+                    .await;
+                let ok = ipc_response_ok(&resp);
+                let detail = if ok {
+                    action_summary
+                } else {
+                    format!("{action_summary} ({})", ipc_error_summary(&resp))
+                };
+                self.audit
+                    .record("ui_action", Some(node), ok, detail);
+                resp
             }
             IpcRequest::RollbackSnapshot {
                 node,
@@ -486,7 +577,7 @@ impl ControllerService {
                         },
                     )
                     .await;
-                let ok = !matches!(resp, IpcResponse::Error { .. });
+                let ok = ipc_response_ok(&resp);
                 self.audit.record(
                     "rollback_snapshot",
                     Some(node),
@@ -506,17 +597,52 @@ impl ControllerService {
                         .push_file(std::path::Path::new(&local_path), &remote_path, overwrite)
                         .await
                     {
-                        Ok(result) => IpcResponse::FileTransferred { result },
-                        Err(err) => IpcResponse::Error {
-                            code: "push_failed".to_string(),
-                            message: err.to_string(),
-                        },
+                        Ok(result) => {
+                            self.audit.record(
+                                "push_file",
+                                Some(node),
+                                result.ok,
+                                format!(
+                                    "{local_path} -> {remote_path} ({} bytes)",
+                                    result.bytes_transferred
+                                ),
+                            );
+                            IpcResponse::FileTransferred { result }
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            self.audit.record(
+                                "push_file",
+                                Some(node),
+                                false,
+                                format!(
+                                    "{local_path} -> {remote_path} ({})",
+                                    truncate_summary(&msg, 120)
+                                ),
+                            );
+                            IpcResponse::Error {
+                                code: "push_failed".to_string(),
+                                message: msg,
+                            }
+                        }
                     }
                 }
-                Err(err) => IpcResponse::Error {
-                    code: "connect_failed".to_string(),
-                    message: err.to_string(),
-                },
+                Err(err) => {
+                    let msg = err.to_string();
+                    self.audit.record(
+                        "push_file",
+                        Some(node),
+                        false,
+                        format!(
+                            "{local_path} -> {remote_path} ({})",
+                            truncate_summary(&msg, 120)
+                        ),
+                    );
+                    IpcResponse::Error {
+                        code: "connect_failed".to_string(),
+                        message: msg,
+                    }
+                }
             },
             IpcRequest::PullFile {
                 node,
@@ -529,17 +655,52 @@ impl ControllerService {
                         .pull_file(&remote_path, std::path::Path::new(&local_path), overwrite)
                         .await
                     {
-                        Ok(result) => IpcResponse::FileTransferred { result },
-                        Err(err) => IpcResponse::Error {
-                            code: "pull_failed".to_string(),
-                            message: err.to_string(),
-                        },
+                        Ok(result) => {
+                            self.audit.record(
+                                "pull_file",
+                                Some(node),
+                                result.ok,
+                                format!(
+                                    "{remote_path} -> {local_path} ({} bytes)",
+                                    result.bytes_transferred
+                                ),
+                            );
+                            IpcResponse::FileTransferred { result }
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            self.audit.record(
+                                "pull_file",
+                                Some(node),
+                                false,
+                                format!(
+                                    "{remote_path} -> {local_path} ({})",
+                                    truncate_summary(&msg, 120)
+                                ),
+                            );
+                            IpcResponse::Error {
+                                code: "pull_failed".to_string(),
+                                message: msg,
+                            }
+                        }
                     }
                 }
-                Err(err) => IpcResponse::Error {
-                    code: "connect_failed".to_string(),
-                    message: err.to_string(),
-                },
+                Err(err) => {
+                    let msg = err.to_string();
+                    self.audit.record(
+                        "pull_file",
+                        Some(node),
+                        false,
+                        format!(
+                            "{remote_path} -> {local_path} ({})",
+                            truncate_summary(&msg, 120)
+                        ),
+                    );
+                    IpcResponse::Error {
+                        code: "connect_failed".to_string(),
+                        message: msg,
+                    }
+                }
             },
         }
     }
@@ -582,6 +743,61 @@ impl ControllerService {
     }
 }
 
+fn ipc_response_ok(resp: &IpcResponse) -> bool {
+    !matches!(
+        resp,
+        IpcResponse::Error { .. }
+            | IpcResponse::Control {
+                response: ControlResponse::Error { .. }
+            }
+    )
+}
+
+fn ipc_error_summary(resp: &IpcResponse) -> String {
+    match resp {
+        IpcResponse::Error { code, message } => {
+            truncate_summary(&format!("{code}: {message}"), 120)
+        }
+        IpcResponse::Control {
+            response: ControlResponse::Error { code, message },
+        } => truncate_summary(&format!("{code}: {message}"), 120),
+        _ => "error".to_string(),
+    }
+}
+
+fn truncate_summary(text: &str, max_chars: usize) -> String {
+    let single_line = text.replace(['\r', '\n'], " ");
+    let mut chars = single_line.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{collected}...")
+    } else {
+        collected
+    }
+}
+
+fn summarize_ui_action(action: &UiActionDto) -> String {
+    match action {
+        UiActionDto::Click { element_id, x, y } => {
+            format!("click(element={element_id:?}, x={x:?}, y={y:?})")
+        }
+        UiActionDto::TypeText {
+            text,
+            use_clipboard,
+        } => format!(
+            "type_text(len={}, clipboard={use_clipboard})",
+            text.chars().count()
+        ),
+        UiActionDto::Hotkey { keys } => format!("hotkey({})", keys.join("+")),
+        UiActionDto::Drag {
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+        } => format!("drag({from_x},{from_y}->{to_x},{to_y})"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,5 +824,56 @@ mod tests {
         registry.set_emergency_stop(false);
         assert!(!registry.is_emergency_stopped());
         assert_eq!(registry.list_paired()[0].status, NodeStatus::Online);
+    }
+
+    #[tokio::test]
+    async fn handle_ipc_records_audit_entries_for_actions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = ControllerService::start(ControllerConfig {
+            controller_id: NodeId::new("ctrl-test"),
+            display_name: "ctrl-test".to_string(),
+            ipc_path: dir.path().join("ctrl.sock").display().to_string(),
+            enable_mdns: false,
+            data_dir: dir.path().to_path_buf(),
+        })
+        .expect("start controller");
+
+        let _ = svc
+            .handle_ipc(IpcRequest::SetEmergencyStop { active: true })
+            .await;
+        let _ = svc
+            .handle_ipc(IpcRequest::ExecCommand {
+                node: "missing-node".to_string(),
+                command: "echo hello".to_string(),
+                cwd: None,
+                timeout_secs: Some(5),
+                env: BTreeMap::new(),
+            })
+            .await;
+        let _ = svc
+            .handle_ipc(IpcRequest::PushFile {
+                node: "missing-node".to_string(),
+                local_path: "/tmp/a.bin".to_string(),
+                remote_path: "/tmp/b.bin".to_string(),
+                overwrite: true,
+            })
+            .await;
+
+        let entries = svc.audit_log().read_all().expect("read audit log");
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].action, "set_emergency_stop");
+        assert!(entries[0].ok);
+        assert_eq!(entries[1].action, "exec_command");
+        assert!(!entries[1].ok);
+        assert_eq!(entries[2].action, "push_file");
+        assert!(!entries[2].ok);
+
+        let report = svc
+            .audit_log()
+            .export_markdown_report()
+            .expect("export report");
+        assert!(report.contains("`set_emergency_stop`"));
+        assert!(report.contains("`exec_command`"));
+        assert!(report.contains("`push_file`"));
     }
 }

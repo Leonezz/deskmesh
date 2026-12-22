@@ -71,3 +71,21 @@ Controller 默认将关键调用追加写入 `~/.deskmesh/controller/audit_log.j
 ```bash
 deskmesh audit export --output report.md
 ```
+
+---
+
+## 7. OTA 自更新（GitHub Releases 与局域网推送）
+
+`deskmesh` 内置 `update` 子命令，支持两种零停机原子替换更新方式：
+
+1. **GitHub Releases 在线检查与更新**：
+   ```bash
+   deskmesh update --check
+   deskmesh update --from-github --repo Leonezz/deskmesh --restart-service
+   ```
+2. **局域网 Controller 推送更新（无需目标机访问外网）**：
+   先通过 MCP `push_file` 把新编译的二进制推到目标机，再执行 SHA-256 校验与原子替换：
+   ```bash
+   deskmesh update --from-file /tmp/deskmesh.new --sha256 <hex> --restart-service
+   ```
+   替换前会自动保留 `<binary>.bak` 备份；在 Linux 上加上 `--restart-service` 会自动执行 `systemctl --user restart deskmesh-node.service`。

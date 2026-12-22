@@ -115,6 +115,18 @@ cargo run -p deskmesh -- --help
 cargo run -p deskmesh -- status
 ```
 
+### 5. OTA Self-Update
+```bash
+# Check latest GitHub release
+deskmesh update --check
+
+# Update from GitHub Releases and restart node service
+deskmesh update --from-github --restart-service
+
+# LAN/offline OTA update from a Controller-pushed binary with SHA-256 verification
+deskmesh update --from-file /tmp/deskmesh.new --sha256 <hex> --restart-service
+```
+
 ### Linux Build Prerequisites (for `deskmesh-desktop`)
 
 On Ubuntu/Debian, install the system libraries required by GPUI before building `deskmesh-desktop`:
