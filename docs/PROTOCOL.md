@@ -81,7 +81,7 @@ Controller / Node Daemon 与本机 GPUI 桌面端、CLI、MCP Server 之间通�
 
 ---
 
-## 5. 统一 MCP 工具契约（9 个核心工具）
+## 5. 统一 MCP 工具契约（10 个核心工具）
 
 由 `crates/mcp-server` 基于官方 `rmcp` SDK 暴露，支持 `stdio` 与 `streamable-http` 两种传输模式。
 
@@ -96,6 +96,7 @@ Controller / Node Daemon 与本机 GPUI 桌面端、CLI、MCP Server 之间通�
 | `process_kill` | 终止后台进程 | `node`, `process_id`, `force?` | `terminated` |
 | `screen_observe` | 截取压缩屏幕并提取可交互 UI 树 | `node`, `mode` (`image` / `tree` / `tree_and_image`), `max_width?` | `image_base64?`, `elements[]`（含 `id`, `role`, `label`, `rect`） |
 | `ui_action` | 执行 UI 点击、安全文本输入、快捷键、拖拽 | `node`, `action`, `element_id?`, `x?`, `y?`, `text?`, `keys?` | `ok`, `fallback_used?`, `message?` |
+| `rollback_snapshot` | 回滚测试虚拟机至干净快照 | `node`, `provider` (`parallels`/`hyperv`/`proxmox`), `target`, `snapshot` | `provider`, `target`, `snapshot`, `output` |
 
 ### 典型测试闭环调用序列
 1. `list_nodes()` → 确认 `win-test` / `linux-test` 在线

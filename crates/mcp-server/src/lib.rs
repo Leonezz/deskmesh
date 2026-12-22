@@ -93,6 +93,11 @@ pub fn core_tool_specs() -> Vec<McpToolSpec> {
             description: "Perform clicks, clipboard-safe text input, hotkeys, or drags using element IDs or normalized coordinates.",
             read_only: false,
         },
+        McpToolSpec {
+            name: "rollback_snapshot",
+            description: "Roll back a test VM node to a clean snapshot via Parallels, Hyper-V, or Proxmox.",
+            read_only: false,
+        },
     ]
 }
 
@@ -252,6 +257,16 @@ impl DeskMeshMcpServer {
                         },
                         "required": ["node", "action"]
                     }),
+                    "rollback_snapshot" => json!({
+                        "type": "object",
+                        "properties": {
+                            "node": { "type": "string" },
+                            "provider": { "type": "string", "enum": ["parallels", "hyperv", "proxmox"] },
+                            "target": { "type": "string", "description": "VM name or ID" },
+                            "snapshot": { "type": "string", "description": "Snapshot name or ID" }
+                        },
+                        "required": ["node", "provider", "target", "snapshot"]
+                    }),
                     _ => json!({ "type": "object", "properties": {} }),
                 };
                 mk_tool(spec, schema)
@@ -405,6 +420,12 @@ impl DeskMeshMcpServer {
                 };
                 Ok(IpcRequest::UiAction { node, action })
             }
+            "rollback_snapshot" => Ok(IpcRequest::RollbackSnapshot {
+                node: req_str("node")?,
+                provider: req_str("provider")?,
+                target: req_str("target")?,
+                snapshot: req_str("snapshot")?,
+            }),
             other => Err(format!("unknown tool '{other}'")),
         }
     }
@@ -493,6 +514,7 @@ mod tests {
             "process_kill",
             "screen_observe",
             "ui_action",
+            "rollback_snapshot",
         ];
 
         assert_eq!(specs.len(), expected.len());

@@ -1,13 +1,16 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
-use deskmesh_controller::{ControllerConfig, ControllerService};
+use deskmesh_controller::{
+    AuditLog, ControllerConfig, ControllerService, default_controller_data_dir,
+};
 use deskmesh_discovery::{DEFAULT_QUIC_PORT, MDNS_SERVICE_TYPE};
+use deskmesh_gui::{LocalGuiEngine, check_platform_environment};
 use deskmesh_mcp::{IpcMcpBackend, core_tool_specs, serve_stdio, serve_streamable_http};
-use deskmesh_node::{NodeConfig, NodeService};
+use deskmesh_node::{NodeConfig, NodeService, run_desktop_worker};
 use deskmesh_protocol::{
     IpcRequest, IpcResponse, NodeId, PROTOCOL_VERSION, PairingCode, PermissionLevel,
 };
-use deskmesh_transport::{default_controller_ipc_path, ipc_call};
+use deskmesh_transport::{default_controller_ipc_path, default_worker_ipc_path, ipc_call};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -70,6 +73,38 @@ enum Command {
     Status {
         #[arg(long)]
         ipc: Option<String>,
+    },
+    /// Run the interactive-session Desktop Worker (split-privilege companion for Windows Session 0)
+    Worker {
+        #[arg(long)]
+        ipc: Option<String>,
+    },
+    /// Manage background service installation guidance and status
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+    /// Export the Controller audit log as a Markdown replay report
+    Audit {
+        #[command(subcommand)]
+        action: AuditAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ServiceAction {
+    Install,
+    Uninstall,
+    Status,
+}
+
+#[derive(Debug, Subcommand)]
+enum AuditAction {
+    Export {
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        #[arg(long)]
+        output: Option<PathBuf>,
     },
 }
 
@@ -234,9 +269,45 @@ async fn main() -> Result<()> {
             println!("  MCP tools    : {}", core_tool_specs().len());
             for tool in core_tool_specs() {
                 let rw = if tool.read_only { "ro" } else { "rw" };
-                println!("    - {:<16} [{}] {}", tool.name, rw, tool.description);
+                println!("    - {:<18} [{}] {}", tool.name, rw, tool.description);
             }
         }
+        Command::Worker { ipc } => {
+            let ipc_path = ipc.unwrap_or_else(default_worker_ipc_path);
+            println!("DeskMesh Desktop Worker listening at {ipc_path}");
+            let gui = Arc::new(LocalGuiEngine::new());
+            tokio::select! {
+                res = run_desktop_worker(&ipc_path, gui) => { res?; }
+                _ = tokio::signal::ctrl_c() => {}
+            }
+        }
+        Command::Service { action } => match action {
+            ServiceAction::Install => {
+                println!("Service install guide: see docs/PACKAGING.md for platform service registration (systemd --user / launchd / Windows Service + Worker).");
+            }
+            ServiceAction::Uninstall => {
+                println!("Service uninstall guide: see docs/PACKAGING.md.");
+            }
+            ServiceAction::Status => {
+                println!("Environment readiness checks:");
+                for item in check_platform_environment() {
+                    println!("  [{:?}] {} — {}", item.status, item.title, item.detail);
+                }
+            }
+        },
+        Command::Audit { action } => match action {
+            AuditAction::Export { data_dir, output } => {
+                let dir = data_dir.unwrap_or_else(default_controller_data_dir);
+                let log = AuditLog::new(dir.join("audit_log.jsonl"));
+                let md = log.export_markdown_report()?;
+                if let Some(out_path) = output {
+                    std::fs::write(&out_path, md)?;
+                    println!("Exported audit replay report to {}", out_path.display());
+                } else {
+                    print!("{md}");
+                }
+            }
+        },
     }
 
     Ok(())

@@ -73,16 +73,46 @@ deskmesh/
 
 ## Quickstart
 
+### 1. Run a Node on your target Windows / Linux machine
 ```bash
-# Run all workspace unit tests
-cargo test --workspace
+cargo run -p deskmesh -- node --name win-test --permission test-mode
+# Prints a one-time 6-digit SPAKE2 pairing code and listen address (default 48120/udp)
+```
 
-# Inspect CLI commands and status
+### 2. Start the Controller (or GPUI Desktop App) on your Mac
+```bash
+# Headless controller daemon (IPC + live mDNS)
+cargo run -p deskmesh -- controller
+
+# Pair with the node using its address and 6-digit code
+cargo run -p deskmesh -- pair 192.168.1.42:48120 482913
+
+# Or launch the native GPUI desktop console (gpui-kit + gpui-component)
+cargo run -p deskmesh-desktop
+```
+
+### 3. Connect Your AI Agent (Single Unified MCP Server)
+Add DeskMesh to Claude Code, Cursor, Claude Desktop, or Antigravity:
+```json
+{
+  "mcpServers": {
+    "deskmesh": {
+      "command": "deskmesh",
+      "args": ["mcp", "--transport", "stdio"]
+    }
+  }
+}
+```
+Or expose Streamable HTTP:
+```bash
+deskmesh mcp --transport http --bind 127.0.0.1:48121
+```
+
+### 4. Verify & Run Tests
+```bash
+cargo test --workspace
 cargo run -p deskmesh -- --help
 cargo run -p deskmesh -- status
-
-# Launch the GPUI desktop shell (M0 preview)
-cargo run -p deskmesh-desktop
 ```
 
 ### Linux Build Prerequisites (for `deskmesh-desktop`)
@@ -103,9 +133,10 @@ The headless workspace (`cargo test --workspace --exclude deskmesh-desktop` and 
 
 - [Architecture Design (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)
 - [Protocol & MCP Contracts (`docs/PROTOCOL.md`)](docs/PROTOCOL.md)
+- [Packaging, Signing & VM Snapshots (`docs/PACKAGING.md`)](docs/PACKAGING.md)
 - [Roadmap (`docs/ROADMAP.md`)](docs/ROADMAP.md)
 
-Current status: **M0 — Bootstrap & Architecture** (workspace skeleton, protocol contracts, GPUI shell, CI, and issue tracker initialized). See [GitHub Milestones](https://github.com/Leonezz/deskmesh/milestones) to follow progress.
+All 10 unified MCP tools (`list_nodes`, `push_file`, `pull_file`, `exec_command`, `process_start`, `process_poll`, `process_kill`, `screen_observe`, `ui_action`, `rollback_snapshot`) and milestones **M0–M4** are implemented. See [GitHub Milestones](https://github.com/Leonezz/deskmesh/milestones).
 
 ## License
 

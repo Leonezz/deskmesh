@@ -1,3 +1,7 @@
+pub mod audit;
+
+pub use audit::{AuditEntry, AuditLog};
+
 use deskmesh_crypto::{FileTrustStore, NodeCertificate, PeerIdentity, TrustStore};
 use deskmesh_discovery::{DiscoveredPeer, DiscoveryBackend, DiscoveryEvent, ManualDiscovery, MdnsDiscovery};
 use deskmesh_protocol::{
@@ -133,6 +137,7 @@ pub struct ControllerService {
     sessions: Arc<RwLock<BTreeMap<String, ControlSession>>>,
     mdns: Option<Arc<MdnsDiscovery>>,
     manual: Arc<ManualDiscovery>,
+    audit: AuditLog,
 }
 
 impl ControllerService {
@@ -180,6 +185,7 @@ impl ControllerService {
         };
 
         let verifier_store: Arc<dyn TrustStore> = Arc::new(trust_store.clone());
+        let audit = AuditLog::new(config.data_dir.join("audit_log.jsonl"));
 
         Ok(Self {
             config,
@@ -191,6 +197,7 @@ impl ControllerService {
             sessions: Arc::new(RwLock::new(BTreeMap::new())),
             mdns,
             manual: Arc::new(ManualDiscovery::new()),
+            audit,
         })
     }
 
@@ -204,6 +211,10 @@ impl ControllerService {
 
     pub fn registry(&self) -> Arc<RwLock<NodeRegistry>> {
         self.registry.clone()
+    }
+
+    pub fn audit_log(&self) -> &AuditLog {
+        &self.audit
     }
 
     /// Poll both mDNS and manual discovery queues into `NodeRegistry`.
@@ -465,15 +476,24 @@ impl ControllerService {
                 target,
                 snapshot,
             } => {
-                self.forward_control(
-                    &node,
-                    ControlRequest::RollbackSnapshot {
-                        provider,
-                        target,
-                        snapshot,
-                    },
-                )
-                .await
+                let resp = self
+                    .forward_control(
+                        &node,
+                        ControlRequest::RollbackSnapshot {
+                            provider: provider.clone(),
+                            target: target.clone(),
+                            snapshot: snapshot.clone(),
+                        },
+                    )
+                    .await;
+                let ok = !matches!(resp, IpcResponse::Error { .. });
+                self.audit.record(
+                    "rollback_snapshot",
+                    Some(node),
+                    ok,
+                    format!("{provider}:{target}@{snapshot}"),
+                );
+                resp
             }
             IpcRequest::PushFile {
                 node,

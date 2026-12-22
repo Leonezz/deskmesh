@@ -1,3 +1,6 @@
+pub mod snapshot;
+pub mod worker;
+
 use deskmesh_crypto::{
     FileTrustStore, NodeCertificate, PairingTicket, TrustStore, generate_pairing_code,
     unix_now_secs,
@@ -21,6 +24,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use thiserror::Error;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
+
+pub use snapshot::{
+    HyperVProvider, ParallelsProvider, ProxmoxProvider, SnapshotError, SnapshotManager,
+    SnapshotProvider,
+};
+pub use worker::{DelegatedGuiEngine, WorkerRequest, WorkerResponse, run_desktop_worker};
 
 /// Expand `~/.deskmesh/...` to the current user's home directory.
 pub fn default_node_data_dir() -> PathBuf {
@@ -176,8 +185,13 @@ impl NodeService {
             config.permission,
             kill_switch.flag(),
         ));
+        let snapshot_mgr = Arc::new(SnapshotManager::new(
+            config.permission,
+            kill_switch.flag(),
+        ));
         let exec_handler = exec_engine.clone();
         let gui_handler = gui_engine.clone();
+        let snapshot_handler = snapshot_mgr.clone();
         let control_handler = Arc::new(move |req: ControlRequest| match req {
             ControlRequest::ExecCommand {
                 command,
@@ -328,6 +342,22 @@ impl NodeService {
                     },
                 }
             }
+            ControlRequest::RollbackSnapshot {
+                provider,
+                target,
+                snapshot,
+            } => match snapshot_handler.rollback(&provider, &target, &snapshot) {
+                Ok(output) => ControlResponse::SnapshotRolledBack {
+                    provider,
+                    target,
+                    snapshot,
+                    output,
+                },
+                Err(err) => ControlResponse::Error {
+                    code: "snapshot_error".to_string(),
+                    message: err.to_string(),
+                },
+            },
             other => ControlResponse::Error {
                 code: "not_implemented".to_string(),
                 message: format!("control request not yet wired: {other:?}"),
