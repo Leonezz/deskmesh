@@ -1,30 +1,66 @@
-use deskmesh_discovery::DiscoveredPeer;
-use deskmesh_protocol::{NodeId, NodeInfo, NodeStatus};
+use deskmesh_crypto::{FileTrustStore, NodeCertificate, PeerIdentity, TrustStore};
+use deskmesh_discovery::{DiscoveredPeer, DiscoveryBackend, DiscoveryEvent, ManualDiscovery, MdnsDiscovery};
+use deskmesh_protocol::{
+    Arch, ControlRequest, DiscoveredPeerDto, IpcRequest, IpcResponse, NodeId,
+    NodeInfo, NodeStatus, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel,
+};
+use deskmesh_transport::{
+    ControlSession, QuicControllerClient, default_controller_ipc_path, serve_ipc,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use thiserror::Error;
+use tokio::sync::RwLock;
+use tracing::{info, warn};
+
+/// Default data directory for Controller identity and `trusted_peers.json`.
+pub fn default_controller_data_dir() -> PathBuf {
+    let base = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    base.join(".deskmesh").join("controller")
+}
 
 /// Runtime configuration for a DeskMesh Controller daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControllerConfig {
+    pub controller_id: NodeId,
+    pub display_name: String,
     pub ipc_path: String,
     pub enable_mdns: bool,
+    pub data_dir: PathBuf,
 }
 
 impl Default for ControllerConfig {
     fn default() -> Self {
         Self {
-            ipc_path: default_ipc_path(),
+            controller_id: NodeId::new("controller-local"),
+            display_name: "deskmesh-controller".to_string(),
+            ipc_path: default_controller_ipc_path(),
             enable_mdns: true,
+            data_dir: default_controller_data_dir(),
         }
     }
 }
 
-fn default_ipc_path() -> String {
-    if cfg!(windows) {
-        r"\\.\pipe\deskmesh-controller".to_string()
-    } else {
-        "~/.deskmesh/controller.sock".to_string()
-    }
+/// Errors produced by `ControllerService`.
+#[derive(Debug, Error)]
+pub enum ControllerError {
+    #[error("crypto error: {0}")]
+    Crypto(String),
+    #[error("discovery error: {0}")]
+    Discovery(String),
+    #[error("transport error: {0}")]
+    Transport(String),
+    #[error("invalid argument: {0}")]
+    InvalidArg(String),
+    #[error("node not found: {0}")]
+    NodeNotFound(String),
 }
 
 /// In-memory registry tracking paired nodes and unauthenticated LAN discoveries.
@@ -55,6 +91,13 @@ impl NodeRegistry {
         self.discovered.remove(node_id.as_str());
     }
 
+    pub fn get_paired(&self, node: &str) -> Option<NodeInfo> {
+        self.paired
+            .get(node)
+            .cloned()
+            .or_else(|| self.paired.values().find(|n| n.name == node).cloned())
+    }
+
     pub fn list_paired(&self) -> Vec<NodeInfo> {
         self.paired.values().cloned().collect()
     }
@@ -79,10 +122,407 @@ impl NodeRegistry {
     }
 }
 
+/// Live Controller service managing discovery, pairing, trust store, sessions, and local IPC.
+pub struct ControllerService {
+    config: ControllerConfig,
+    cert: NodeCertificate,
+    identity: PeerIdentity,
+    trust_store: Arc<RwLock<FileTrustStore>>,
+    verifier_store: Arc<dyn TrustStore>,
+    registry: Arc<RwLock<NodeRegistry>>,
+    sessions: Arc<RwLock<BTreeMap<String, ControlSession>>>,
+    mdns: Option<Arc<MdnsDiscovery>>,
+    manual: Arc<ManualDiscovery>,
+}
+
+impl ControllerService {
+    pub fn start(config: ControllerConfig) -> Result<Self, ControllerError> {
+        let cert = NodeCertificate::load_or_generate(&config.data_dir, &config.controller_id)
+            .map_err(|err| ControllerError::Crypto(err.to_string()))?;
+        let trust_store = FileTrustStore::load(config.data_dir.join("trusted_peers.json"))
+            .map_err(|err| ControllerError::Crypto(err.to_string()))?;
+
+        let identity = PeerIdentity {
+            node_id: config.controller_id.clone(),
+            display_name: config.display_name.clone(),
+            fingerprint: cert.fingerprint.clone(),
+            os: OsKind::current(),
+            arch: Arch::current(),
+        };
+
+        let mut registry = NodeRegistry::new();
+        for peer in trust_store
+            .list_peers()
+            .map_err(|err| ControllerError::Crypto(err.to_string()))?
+        {
+            registry.upsert_paired(NodeInfo {
+                id: peer.node_id,
+                name: peer.display_name,
+                os: peer.os,
+                arch: peer.arch,
+                status: NodeStatus::Offline,
+                permission: PermissionLevel::TestMode,
+                resolution: None,
+                address: None,
+            });
+        }
+
+        let mdns = if config.enable_mdns {
+            match MdnsDiscovery::new() {
+                Ok(d) => Some(Arc::new(d)),
+                Err(err) => {
+                    warn!(error = %err, "mDNS browse unavailable; manual peer mode still works");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let verifier_store: Arc<dyn TrustStore> = Arc::new(trust_store.clone());
+
+        Ok(Self {
+            config,
+            cert,
+            identity,
+            trust_store: Arc::new(RwLock::new(trust_store)),
+            verifier_store,
+            registry: Arc::new(RwLock::new(registry)),
+            sessions: Arc::new(RwLock::new(BTreeMap::new())),
+            mdns,
+            manual: Arc::new(ManualDiscovery::new()),
+        })
+    }
+
+    pub fn config(&self) -> &ControllerConfig {
+        &self.config
+    }
+
+    pub fn certificate(&self) -> &NodeCertificate {
+        &self.cert
+    }
+
+    pub fn registry(&self) -> Arc<RwLock<NodeRegistry>> {
+        self.registry.clone()
+    }
+
+    /// Poll both mDNS and manual discovery queues into `NodeRegistry`.
+    pub async fn poll_discovery(&self) {
+        let mut events = Vec::new();
+        if let Some(mdns) = &self.mdns {
+            if let Ok(mut found) = mdns.poll_events() {
+                events.append(&mut found);
+            }
+        }
+        if let Ok(mut manual_events) = self.manual.poll_events() {
+            events.append(&mut manual_events);
+        }
+
+        if events.is_empty() {
+            return;
+        }
+
+        let mut reg = self.registry.write().await;
+        for event in events {
+            match event {
+                DiscoveryEvent::PeerFound(peer) => {
+                    if let Some(mut existing) = reg.get_paired(peer.id.as_str()) {
+                        existing.address = Some(peer.addr.to_string());
+                        existing.status = NodeStatus::Online;
+                        reg.upsert_paired(existing);
+                    }
+                    reg.upsert_discovered(peer);
+                }
+                DiscoveryEvent::PeerLost(id) => {
+                    reg.remove_discovered(&id);
+                }
+            }
+        }
+    }
+
+    /// Pair with a remote node over QUIC SPAKE2 and record it in `trusted_peers.json` + registry.
+    pub async fn pair_node(&self, addr_str: &str, code_str: &str) -> Result<NodeInfo, ControllerError> {
+        let addr: SocketAddr = addr_str
+            .parse()
+            .map_err(|err| ControllerError::InvalidArg(format!("invalid addr '{addr_str}': {err}")))?;
+        let code = PairingCode::new(code_str)
+            .map_err(|err| ControllerError::InvalidArg(err.to_string()))?;
+
+        let mut store = self.trust_store.write().await;
+        let paired = QuicControllerClient::pair_with_node(
+            addr,
+            &code,
+            &self.cert,
+            &self.identity,
+            &mut *store,
+        )
+        .await
+        .map_err(|err| ControllerError::Transport(err.to_string()))?;
+        drop(store);
+
+        let info = NodeInfo {
+            id: paired.node_id,
+            name: paired.display_name,
+            os: paired.os,
+            arch: paired.arch,
+            status: NodeStatus::Online,
+            permission: PermissionLevel::TestMode,
+            resolution: None,
+            address: Some(addr.to_string()),
+        };
+
+        self.registry.write().await.upsert_paired(info.clone());
+        info!(node_id = %info.id, addr = %addr, "controller paired node");
+        Ok(info)
+    }
+
+    /// Get an active pinned-mTLS `ControlSession` for `node`, reconnecting if necessary.
+    pub async fn ensure_session(&self, node: &str) -> Result<ControlSession, ControllerError> {
+        let node_info = self
+            .registry
+            .read()
+            .await
+            .get_paired(node)
+            .ok_or_else(|| ControllerError::NodeNotFound(node.to_string()))?;
+
+        if let Some(session) = self.sessions.read().await.get(node_info.id.as_str()).cloned() {
+            if session.ping().await.is_ok() {
+                return Ok(session);
+            }
+        }
+
+        let addr_str = node_info.address.ok_or_else(|| {
+            ControllerError::NodeNotFound(format!("node '{}' has no known address", node_info.name))
+        })?;
+        let addr: SocketAddr = addr_str
+            .parse()
+            .map_err(|err| ControllerError::InvalidArg(format!("invalid node addr '{addr_str}': {err}")))?;
+
+        let session = QuicControllerClient::connect_with_reconnect(
+            addr,
+            &self.cert,
+            self.verifier_store.clone(),
+            3,
+            Duration::from_millis(150),
+        )
+        .await
+        .map_err(|err| ControllerError::Transport(err.to_string()))?;
+
+        self.sessions
+            .write()
+            .await
+            .insert(node_info.id.as_str().to_string(), session.clone());
+        Ok(session)
+    }
+
+    /// Handle a single `IpcRequest` from CLI, MCP, or GPUI.
+    pub async fn handle_ipc(&self, req: IpcRequest) -> IpcResponse {
+        match req {
+            IpcRequest::GetControllerStatus => {
+                let reg = self.registry.read().await;
+                IpcResponse::ControllerStatus {
+                    protocol_version: PROTOCOL_VERSION.to_string(),
+                    controller_id: self.config.controller_id.clone(),
+                    fingerprint_short: self.cert.fingerprint.short().to_string(),
+                    paired_count: reg.list_paired().len(),
+                    discovered_count: reg.list_discovered().len(),
+                    emergency_stopped: reg.is_emergency_stopped(),
+                    ipc_path: self.config.ipc_path.clone(),
+                }
+            }
+            IpcRequest::ListNodes => IpcResponse::Nodes {
+                nodes: self.registry.read().await.list_paired(),
+            },
+            IpcRequest::ListDiscovered => {
+                let peers = self
+                    .registry
+                    .read()
+                    .await
+                    .list_discovered()
+                    .into_iter()
+                    .map(|p| DiscoveredPeerDto {
+                        id: p.id,
+                        name: p.name,
+                        os: p.os,
+                        arch: p.arch,
+                        short_fingerprint: p.short_fingerprint,
+                        protocol_version: p.protocol_version,
+                        addr: p.addr.to_string(),
+                    })
+                    .collect();
+                IpcResponse::Discovered { peers }
+            }
+            IpcRequest::AddManualPeer { peer } => match peer.addr.parse::<SocketAddr>() {
+                Ok(addr) => {
+                    let discovered = DiscoveredPeer {
+                        id: peer.id,
+                        name: peer.name,
+                        os: peer.os,
+                        arch: peer.arch,
+                        short_fingerprint: peer.short_fingerprint,
+                        protocol_version: peer.protocol_version,
+                        addr,
+                    };
+                    if let Err(err) = self.manual.add_peer(discovered) {
+                        return IpcResponse::Error {
+                            code: "discovery_error".to_string(),
+                            message: err.to_string(),
+                        };
+                    }
+                    self.poll_discovery().await;
+                    IpcResponse::Ack
+                }
+                Err(err) => IpcResponse::Error {
+                    code: "invalid_addr".to_string(),
+                    message: err.to_string(),
+                },
+            },
+            IpcRequest::PairNode { addr, code } => match self.pair_node(&addr, &code).await {
+                Ok(node) => IpcResponse::Paired { node },
+                Err(err) => IpcResponse::Error {
+                    code: "pair_failed".to_string(),
+                    message: err.to_string(),
+                },
+            },
+            IpcRequest::SetEmergencyStop { active } => {
+                self.registry.write().await.set_emergency_stop(active);
+                let sessions: Vec<ControlSession> =
+                    self.sessions.read().await.values().cloned().collect();
+                let rpc = if active {
+                    ControlRequest::TriggerKillSwitch
+                } else {
+                    ControlRequest::ResetKillSwitch
+                };
+                for session in sessions {
+                    let _ = session.request(&rpc).await;
+                }
+                IpcResponse::Ack
+            }
+            IpcRequest::ExecCommand {
+                node,
+                command,
+                cwd,
+                timeout_secs,
+                env,
+            } => {
+                self.forward_control(
+                    &node,
+                    ControlRequest::ExecCommand {
+                        command,
+                        cwd,
+                        timeout_secs,
+                        env,
+                    },
+                )
+                .await
+            }
+            IpcRequest::ProcessStart {
+                node,
+                command,
+                cwd,
+                env,
+            } => {
+                self.forward_control(&node, ControlRequest::ProcessStart { command, cwd, env })
+                    .await
+            }
+            IpcRequest::ProcessPoll {
+                node,
+                process_id,
+                since_offset,
+            } => {
+                self.forward_control(
+                    &node,
+                    ControlRequest::ProcessPoll {
+                        process_id,
+                        since_offset,
+                    },
+                )
+                .await
+            }
+            IpcRequest::ProcessKill {
+                node,
+                process_id,
+                force,
+            } => {
+                self.forward_control(&node, ControlRequest::ProcessKill { process_id, force })
+                    .await
+            }
+            IpcRequest::ScreenObserve {
+                node,
+                mode,
+                max_width,
+            } => {
+                self.forward_control(&node, ControlRequest::ScreenObserve { mode, max_width })
+                    .await
+            }
+            IpcRequest::UiAction { node, action } => {
+                self.forward_control(&node, ControlRequest::UiAction { action })
+                    .await
+            }
+            IpcRequest::RollbackSnapshot {
+                node,
+                provider,
+                target,
+                snapshot,
+            } => {
+                self.forward_control(
+                    &node,
+                    ControlRequest::RollbackSnapshot {
+                        provider,
+                        target,
+                        snapshot,
+                    },
+                )
+                .await
+            }
+            IpcRequest::PushFile { .. } | IpcRequest::PullFile { .. } => IpcResponse::Error {
+                code: "not_implemented".to_string(),
+                message: "QUIC file streaming lands in M2 (#5)".to_string(),
+            },
+        }
+    }
+
+    async fn forward_control(&self, node: &str, req: ControlRequest) -> IpcResponse {
+        match self.ensure_session(node).await {
+            Ok(session) => match session.request(&req).await {
+                Ok(response) => IpcResponse::Control { response },
+                Err(err) => IpcResponse::Error {
+                    code: "rpc_failed".to_string(),
+                    message: err.to_string(),
+                },
+            },
+            Err(err) => IpcResponse::Error {
+                code: "connect_failed".to_string(),
+                message: err.to_string(),
+            },
+        }
+    }
+
+    /// Run background discovery polling + local IPC server indefinitely.
+    pub async fn run_ipc_server(self: Arc<Self>) -> Result<(), ControllerError> {
+        let poller = self.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                ticker.tick().await;
+                poller.poll_discovery().await;
+            }
+        });
+
+        let ipc_path = self.config.ipc_path.clone();
+        let handler_svc = self.clone();
+        serve_ipc(&ipc_path, move |req: IpcRequest| {
+            let svc = handler_svc.clone();
+            async move { svc.handle_ipc(req).await }
+        })
+        .await
+        .map_err(|err| ControllerError::Transport(err.to_string()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deskmesh_protocol::{Arch, OsKind, PermissionLevel};
 
     #[test]
     fn registry_tracks_nodes_and_emergency_stop() {

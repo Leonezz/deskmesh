@@ -11,11 +11,14 @@ path = "src/main.rs"
 
 [dependencies]
 deskmesh-controller.workspace = true
+deskmesh-crypto.workspace = true
 deskmesh-discovery.workspace = true
 deskmesh-mcp.workspace = true
 deskmesh-node.workspace = true
 deskmesh-protocol.workspace = true
+deskmesh-transport.workspace = true
 gpui-kit.workspace = true
+tokio.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }

@@ -8,9 +8,9 @@ repository.workspace = true
 [dependencies]
 deskmesh-crypto.workspace = true
 deskmesh-discovery.workspace = true
-deskmesh-exec.workspace = true
-deskmesh-gui.workspace = true
 deskmesh-protocol.workspace = true
 deskmesh-transport.workspace = true
 serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
 tracing.workspace = true

@@ -1,10 +1,17 @@
-use deskmesh_controller::NodeRegistry;
-use deskmesh_discovery::{DEFAULT_QUIC_PORT, DiscoveredPeer, MDNS_SERVICE_TYPE};
+use deskmesh_controller::{ControllerConfig, NodeRegistry, default_controller_data_dir};
+use deskmesh_crypto::{
+    FileTrustStore, NodeCertificate, PeerIdentity, TrustStore, generate_pairing_code,
+};
+use deskmesh_discovery::{
+    DEFAULT_QUIC_PORT, DiscoveredPeer, DiscoveryBackend, DiscoveryEvent, MDNS_SERVICE_TYPE,
+    MdnsDiscovery,
+};
 use deskmesh_mcp::core_tool_specs;
 use deskmesh_node::KillSwitch;
 use deskmesh_protocol::{
     Arch, NodeId, NodeInfo, NodeStatus, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel,
 };
+use deskmesh_transport::QuicControllerClient;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode,
@@ -13,21 +20,30 @@ use gpui_kit::component::{
     clipboard::Clipboard,
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
+    input::{Input, InputState},
     label::Label,
     separator::Separator,
     tab::{Tab, TabBar},
     tag::Tag,
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::net::SocketAddr;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
-const PAIRING_CODE_POOL: &[&str] = &["482913", "705218", "193640", "854207", "316492"];
 const MCP_STDIO_COMMAND: &str = "deskmesh mcp --transport stdio";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppMode {
     Controller,
     Node,
+}
+
+enum PairResult {
+    Success(NodeInfo),
+    Failure(String),
 }
 
 struct DeskMeshApp {
@@ -37,55 +53,226 @@ struct DeskMeshApp {
     selected_node_id: Option<NodeId>,
     kill_switch: KillSwitch,
     permission: PermissionLevel,
-    pairing_code_index: usize,
     pairing_code: PairingCode,
+    mdns: Option<Arc<MdnsDiscovery>>,
+    controller_cert: Option<NodeCertificate>,
+    controller_identity: Option<PeerIdentity>,
+    trust_store: Option<FileTrustStore>,
+    pair_addr_input: Entity<InputState>,
+    pair_code_input: Entity<InputState>,
+    pair_status: Option<(bool, String)>,
+    pair_rx: Option<mpsc::Receiver<PairResult>>,
+    tokio_rt: Arc<tokio::runtime::Runtime>,
 }
 
 impl DeskMeshApp {
-    fn new() -> Self {
-        let mut registry = NodeRegistry::new();
-        registry.upsert_paired(NodeInfo {
-            id: NodeId::new("win-test-01"),
-            name: "win-test".to_string(),
-            os: OsKind::Windows,
-            arch: Arch::X86_64,
-            status: NodeStatus::Online,
-            permission: PermissionLevel::TestMode,
-            resolution: Some("1920x1080".to_string()),
-            address: Some("192.168.1.42:48120".to_string()),
-        });
-        registry.upsert_paired(NodeInfo {
-            id: NodeId::new("linux-test-01"),
-            name: "linux-test".to_string(),
-            os: OsKind::Linux,
-            arch: Arch::X86_64,
-            status: NodeStatus::Online,
-            permission: PermissionLevel::TestMode,
-            resolution: Some("2560x1440".to_string()),
-            address: Some("192.168.1.48:48120".to_string()),
-        });
-        registry.upsert_discovered(DiscoveredPeer {
-            id: NodeId::new("ubuntu-lab-02"),
-            name: "ubuntu-lab-02".to_string(),
-            os: OsKind::Linux,
-            arch: Arch::X86_64,
-            short_fingerprint: "9f4c2a1b8e30".to_string(),
-            protocol_version: PROTOCOL_VERSION.to_string(),
-            addr: "192.168.1.63:48120".parse().expect("valid sample addr"),
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let tokio_rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("start tokio runtime"),
+        );
+
+        let cfg = ControllerConfig::default();
+        let data_dir = default_controller_data_dir();
+        let controller_cert =
+            NodeCertificate::load_or_generate(&data_dir, &cfg.controller_id).ok();
+        let trust_store = FileTrustStore::load(data_dir.join("trusted_peers.json")).ok();
+        let controller_identity = controller_cert.as_ref().map(|cert| PeerIdentity {
+            node_id: cfg.controller_id.clone(),
+            display_name: cfg.display_name.clone(),
+            fingerprint: cert.fingerprint.clone(),
+            os: OsKind::current(),
+            arch: Arch::current(),
         });
 
-        let pairing_code = PairingCode::new(PAIRING_CODE_POOL[0]).expect("valid seed code");
+        let mut registry = NodeRegistry::new();
+        if let Some(store) = &trust_store {
+            if let Ok(peers) = store.list_peers() {
+                for peer in peers {
+                    registry.upsert_paired(NodeInfo {
+                        id: peer.node_id,
+                        name: peer.display_name,
+                        os: peer.os,
+                        arch: peer.arch,
+                        status: NodeStatus::Offline,
+                        permission: PermissionLevel::TestMode,
+                        resolution: None,
+                        address: None,
+                    });
+                }
+            }
+        }
+
+        let selected_node_id = registry.list_paired().first().map(|n| n.id.clone());
+        let mdns = MdnsDiscovery::new().ok().map(Arc::new);
+
+        let pair_addr_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("192.168.1.42:48120"));
+        let pair_code_input = cx.new(|cx| InputState::new(window, cx).placeholder("6-digit code"));
+
+        // Poll mDNS discoveries and async pairing results cleanly every second.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(800))
+                    .await;
+                let ok = this
+                    .update(cx, |app, cx| {
+                        let mut changed = app.poll_discovery();
+                        if app.poll_pair_result() {
+                            changed = true;
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !ok {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         Self {
             mode: AppMode::Controller,
             theme_mode: ThemeMode::Dark,
             registry,
-            selected_node_id: Some(NodeId::new("win-test-01")),
+            selected_node_id,
             kill_switch: KillSwitch::new(),
             permission: PermissionLevel::TestMode,
-            pairing_code_index: 0,
-            pairing_code,
+            pairing_code: generate_pairing_code(),
+            mdns,
+            controller_cert,
+            controller_identity,
+            trust_store,
+            pair_addr_input,
+            pair_code_input,
+            pair_status: None,
+            pair_rx: None,
+            tokio_rt,
         }
+    }
+
+    fn poll_discovery(&mut self) -> bool {
+        let Some(mdns) = &self.mdns else {
+            return false;
+        };
+        let Ok(events) = mdns.poll_events() else {
+            return false;
+        };
+        if events.is_empty() {
+            return false;
+        }
+        for event in events {
+            match event {
+                DiscoveryEvent::PeerFound(peer) => {
+                    if let Some(mut existing) = self.registry.get_paired(peer.id.as_str()) {
+                        existing.address = Some(peer.addr.to_string());
+                        existing.status = NodeStatus::Online;
+                        self.registry.upsert_paired(existing);
+                    }
+                    self.registry.upsert_discovered(peer);
+                }
+                DiscoveryEvent::PeerLost(id) => {
+                    self.registry.remove_discovered(&id);
+                }
+            }
+        }
+        true
+    }
+
+    fn poll_pair_result(&mut self) -> bool {
+        let Some(rx) = &self.pair_rx else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(PairResult::Success(node)) => {
+                self.pair_status = Some((
+                    true,
+                    format!("Paired with {} ({})", node.name, node.id.as_str()),
+                ));
+                self.selected_node_id = Some(node.id.clone());
+                self.registry.upsert_paired(node);
+                self.pair_rx = None;
+                true
+            }
+            Ok(PairResult::Failure(msg)) => {
+                self.pair_status = Some((false, msg));
+                self.pair_rx = None;
+                true
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.pair_rx = None;
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+        }
+    }
+
+    fn start_pairing(&mut self, cx: &mut Context<Self>) {
+        let addr_raw = self.pair_addr_input.read(cx).value().to_string();
+        let code_raw = self.pair_code_input.read(cx).value().to_string();
+
+        let addr: SocketAddr = match addr_raw.trim().parse() {
+            Ok(addr) => addr,
+            Err(err) => {
+                self.pair_status = Some((false, format!("Invalid address: {err}")));
+                cx.notify();
+                return;
+            }
+        };
+        let code = match PairingCode::new(code_raw.trim()) {
+            Ok(code) => code,
+            Err(err) => {
+                self.pair_status = Some((false, err.to_string()));
+                cx.notify();
+                return;
+            }
+        };
+
+        let (Some(cert), Some(identity), Some(mut store)) = (
+            self.controller_cert.clone(),
+            self.controller_identity.clone(),
+            self.trust_store.clone(),
+        ) else {
+            self.pair_status = Some((false, "Controller identity unavailable".to_string()));
+            cx.notify();
+            return;
+        };
+
+        let (tx, rx) = mpsc::channel();
+        self.pair_rx = Some(rx);
+        self.pair_status = Some((true, format!("Pairing with {addr}...")));
+        let rt = self.tokio_rt.clone();
+        rt.spawn(async move {
+            let result = QuicControllerClient::pair_with_node(
+                addr,
+                &code,
+                &cert,
+                &identity,
+                &mut store,
+            )
+            .await;
+            let msg = match result {
+                Ok(peer) => PairResult::Success(NodeInfo {
+                    id: peer.node_id,
+                    name: peer.display_name,
+                    os: peer.os,
+                    arch: peer.arch,
+                    status: NodeStatus::Online,
+                    permission: PermissionLevel::TestMode,
+                    resolution: None,
+                    address: Some(addr.to_string()),
+                }),
+                Err(err) => PairResult::Failure(err.to_string()),
+            };
+            let _ = tx.send(msg);
+        });
+        cx.notify();
     }
 
     fn selected_node(&self) -> Option<NodeInfo> {
@@ -115,12 +302,6 @@ impl DeskMeshApp {
         };
         Theme::change(self.theme_mode, Some(window), cx);
         cx.notify();
-    }
-
-    fn rotate_pairing_code(&mut self) {
-        self.pairing_code_index = (self.pairing_code_index + 1) % PAIRING_CODE_POOL.len();
-        self.pairing_code =
-            PairingCode::new(PAIRING_CODE_POOL[self.pairing_code_index]).expect("valid pool code");
     }
 
     fn status_tag(status: NodeStatus) -> Tag {
@@ -188,7 +369,7 @@ impl DeskMeshApp {
                         Tag::secondary()
                             .small()
                             .outline()
-                            .child(format!("v{PROTOCOL_VERSION} · M0 Preview")),
+                            .child(format!("v{PROTOCOL_VERSION} · Live mDNS")),
                     ),
             )
             .child(
@@ -229,109 +410,133 @@ impl DeskMeshApp {
 
     fn render_controller_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let paired_nodes = self.registry.list_paired();
-        let discovered_peers = self.registry.list_discovered();
+        let discovered_peers: Vec<DiscoveredPeer> = self.registry.list_discovered();
         let selected = self.selected_node();
         let tools = core_tool_specs();
 
         let mut paired_list = v_flex().gap_2();
-        for node in paired_nodes {
-            let is_selected = selected
-                .as_ref()
-                .is_some_and(|current| current.id == node.id);
-            let node_id = node.id.clone();
-            let meta = format!("{} · {}", node.os.label(), node.arch.label());
-            let bg = if is_selected {
-                cx.theme().secondary
-            } else {
-                cx.theme().background
-            };
-            let border = if is_selected {
-                cx.theme().primary
-            } else {
-                cx.theme().border
-            };
-
+        if paired_nodes.is_empty() {
             paired_list = paired_list.child(
-                h_flex()
-                    .id(SharedString::from(format!("node-{}", node.id.as_str())))
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .py_2p5()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(bg)
-                    .border_1()
-                    .border_color(border)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected_node_id = Some(node_id.clone());
-                        cx.notify();
-                    }))
-                    .child(
-                        v_flex()
-                            .gap_0p5()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Icon::new(IconName::Monitor)
-                                            .size_3p5()
-                                            .text_color(cx.theme().muted_foreground),
-                                    )
-                                    .child(
-                                        Label::new(node.name)
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM),
-                                    ),
-                            )
-                            .child(
-                                Label::new(meta)
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground),
-                            ),
-                    )
-                    .child(Self::status_tag(node.status)),
+                Label::new("No paired nodes yet.")
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground),
             );
+        } else {
+            for node in paired_nodes {
+                let is_selected = selected
+                    .as_ref()
+                    .is_some_and(|current| current.id == node.id);
+                let node_id = node.id.clone();
+                let meta = format!("{} · {}", node.os.label(), node.arch.label());
+                let bg = if is_selected {
+                    cx.theme().secondary
+                } else {
+                    cx.theme().background
+                };
+                let border = if is_selected {
+                    cx.theme().primary
+                } else {
+                    cx.theme().border
+                };
+
+                paired_list = paired_list.child(
+                    h_flex()
+                        .id(SharedString::from(format!("node-{}", node.id.as_str())))
+                        .items_center()
+                        .justify_between()
+                        .px_3()
+                        .py_2p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(bg)
+                        .border_1()
+                        .border_color(border)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected_node_id = Some(node_id.clone());
+                            cx.notify();
+                        }))
+                        .child(
+                            v_flex()
+                                .gap_0p5()
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Icon::new(IconName::Monitor)
+                                                .size_3p5()
+                                                .text_color(cx.theme().muted_foreground),
+                                        )
+                                        .child(
+                                            Label::new(node.name)
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM),
+                                        ),
+                                )
+                                .child(
+                                    Label::new(meta)
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground),
+                                ),
+                        )
+                        .child(Self::status_tag(node.status)),
+                );
+            }
         }
 
         let mut discovered_list = v_flex().gap_2();
-        for peer in discovered_peers {
+        if discovered_peers.is_empty() {
             discovered_list = discovered_list.child(
-                v_flex()
-                    .gap_1p5()
-                    .px_3()
-                    .py_2p5()
-                    .rounded_md()
-                    .bg(cx.theme().background)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .child(Label::new(peer.name).text_sm())
-                            .child(
-                                Button::new(SharedString::from(format!(
-                                    "pair-{}",
-                                    peer.id.as_str()
-                                )))
-                                .outline()
-                                .xsmall()
-                                .label("Pair (M1)"),
-                            ),
-                    )
-                    .child(
-                        Label::new(format!(
-                            "{} · {} · fp:{}",
-                            peer.os.label(),
-                            peer.arch.label(),
-                            peer.short_fingerprint
-                        ))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground),
-                    ),
+                Label::new(format!("Scanning {MDNS_SERVICE_TYPE}..."))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground),
             );
+        } else {
+            for peer in discovered_peers {
+                let peer_addr = peer.addr.to_string();
+                let peer_addr_input = self.pair_addr_input.clone();
+                discovered_list = discovered_list.child(
+                    v_flex()
+                        .gap_1p5()
+                        .px_3()
+                        .py_2p5()
+                        .rounded_md()
+                        .bg(cx.theme().background)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .child(Label::new(peer.name).text_sm())
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "pair-{}",
+                                        peer.id.as_str()
+                                    )))
+                                    .outline()
+                                    .xsmall()
+                                    .label("Select")
+                                    .on_click(cx.listener(move |_, _, window, cx| {
+                                        peer_addr_input.update(cx, |state, cx| {
+                                            state.set_value(peer_addr.clone(), window, cx);
+                                        });
+                                        cx.notify();
+                                    })),
+                                ),
+                        )
+                        .child(
+                            Label::new(format!(
+                                "{} · {} · fp:{}",
+                                peer.os.label(),
+                                peer.arch.label(),
+                                peer.short_fingerprint
+                            ))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                        ),
+                );
+            }
         }
 
         let mut tool_pills = h_flex().flex_wrap().gap_2();
@@ -344,110 +549,144 @@ impl DeskMeshApp {
             tool_pills = tool_pills.child(tag);
         }
 
-        let detail_panel = if let Some(node) = selected {
-            v_flex()
-                .gap_4()
+        let pair_card = GroupBox::new()
+            .outline()
+            .title("Pair a LAN / Tailscale Node (SPAKE2)")
+            .child(
+                v_flex()
+                    .gap_2p5()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().child(Input::new(&self.pair_addr_input)))
+                            .child(div().w(px(150.0)).child(Input::new(&self.pair_code_input)))
+                            .child(
+                                Button::new("do-pair-btn")
+                                    .primary()
+                                    .small()
+                                    .label("Pair")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.start_pairing(cx);
+                                    })),
+                            ),
+                    )
+                    .when_some(self.pair_status.clone(), |this, (ok, msg)| {
+                        this.child(if ok {
+                            Alert::info("pair-status", msg)
+                        } else {
+                            Alert::error("pair-status", msg)
+                        })
+                    }),
+            );
+
+        let selected_card = if let Some(node) = selected {
+            GroupBox::new()
+                .outline()
+                .title(node.name.clone())
                 .child(
-                    GroupBox::new()
-                        .outline()
-                        .title(node.name.clone())
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_4()
-                                .child(
-                                    v_flex()
-                                        .gap_1()
-                                        .child(
-                                            Label::new(format!(
-                                                "ID: {} · {} ({})",
-                                                node.id.as_str(),
-                                                node.os.label(),
-                                                node.arch.label()
-                                            ))
-                                            .text_sm(),
-                                        )
-                                        .child(
-                                            Label::new(format!(
-                                                "Address: {} · Resolution: {}",
-                                                node.address.as_deref().unwrap_or("unassigned"),
-                                                node.resolution.as_deref().unwrap_or("unknown")
-                                            ))
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground),
-                                        ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            Tag::secondary()
-                                                .outline()
-                                                .small()
-                                                .child(node.permission.label()),
-                                        )
-                                        .child(Self::status_tag(node.status)),
-                                ),
-                        ),
-                )
-                .child(
-                    GroupBox::new()
-                        .outline()
-                        .title("Unified MCP Endpoint")
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_4()
                         .child(
                             v_flex()
-                                .gap_2()
+                                .gap_1()
                                 .child(
-                                    h_flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_3()
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_md()
-                                        .bg(cx.theme().secondary)
-                                        .border_1()
-                                        .border_color(cx.theme().border)
-                                        .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    Icon::new(IconName::Terminal)
-                                                        .size_4()
-                                                        .text_color(cx.theme().primary),
-                                                )
-                                                .child(Label::new(MCP_STDIO_COMMAND).text_sm()),
-                                        )
-                                        .child(
-                                            Clipboard::new("copy-mcp-cmd")
-                                                .value(MCP_STDIO_COMMAND)
-                                                .tooltip("Copy MCP command"),
-                                        ),
+                                    Label::new(format!(
+                                        "ID: {} · {} ({})",
+                                        node.id.as_str(),
+                                        node.os.label(),
+                                        node.arch.label()
+                                    ))
+                                    .text_sm(),
                                 )
                                 .child(
                                     Label::new(format!(
-                                        "Discovery: {MDNS_SERVICE_TYPE} · QUIC port: {DEFAULT_QUIC_PORT}/udp"
+                                        "Address: {} · Resolution: {}",
+                                        node.address.as_deref().unwrap_or("unassigned"),
+                                        node.resolution.as_deref().unwrap_or("unknown")
                                     ))
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground),
                                 ),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Tag::secondary()
+                                        .outline()
+                                        .small()
+                                        .child(node.permission.label()),
+                                )
+                                .child(Self::status_tag(node.status)),
                         ),
                 )
-                .child(
-                    GroupBox::new()
-                        .outline()
-                        .title(format!("Registered MCP Tools ({} Core Tools)", tools.len()))
-                        .child(tool_pills),
-                )
+                .into_any_element()
         } else {
-            v_flex().child(Alert::info(
+            Alert::info(
                 "no-paired-nodes",
-                "No paired nodes yet. Pair a node discovered on your LAN.",
-            ))
+                "Start `deskmesh node` on a Windows/Linux machine, then enter its address and 6-digit code above.",
+            )
+            .into_any_element()
         };
+
+        let detail_panel = v_flex()
+            .gap_4()
+            .child(pair_card)
+            .child(selected_card)
+            .child(
+                GroupBox::new()
+                    .outline()
+                    .title("Unified MCP Endpoint")
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(cx.theme().secondary)
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                Icon::new(IconName::Terminal)
+                                                    .size_4()
+                                                    .text_color(cx.theme().primary),
+                                            )
+                                            .child(Label::new(MCP_STDIO_COMMAND).text_sm()),
+                                    )
+                                    .child(
+                                        Clipboard::new("copy-mcp-cmd")
+                                            .value(MCP_STDIO_COMMAND)
+                                            .tooltip("Copy MCP command"),
+                                    ),
+                            )
+                            .child(
+                                Label::new(format!(
+                                    "Discovery: {MDNS_SERVICE_TYPE} · QUIC port: {DEFAULT_QUIC_PORT}/udp"
+                                ))
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
+                            ),
+                    ),
+            )
+            .child(
+                GroupBox::new()
+                    .outline()
+                    .title(format!("Registered MCP Tools ({} Core Tools)", tools.len()))
+                    .child(tool_pills),
+            );
 
         h_flex()
             .flex_1()
@@ -463,7 +702,7 @@ impl DeskMeshApp {
                         v_flex()
                             .gap_2()
                             .child(
-                                Label::new("PAIRED NODES (PREVIEW)")
+                                Label::new("PAIRED NODES")
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(cx.theme().muted_foreground),
@@ -475,7 +714,7 @@ impl DeskMeshApp {
                         v_flex()
                             .gap_2()
                             .child(
-                                Label::new("LAN DISCOVERED (PREVIEW)")
+                                Label::new("LAN DISCOVERED (LIVE mDNS)")
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(cx.theme().muted_foreground),
@@ -491,6 +730,11 @@ impl DeskMeshApp {
         let current_perm = self.permission;
         let code_display = self.pairing_code.to_string();
         let stopped = self.kill_switch.is_triggered();
+        let fp = self
+            .controller_cert
+            .as_ref()
+            .map(|c| c.fingerprint.short().to_string())
+            .unwrap_or_else(|| "unavailable".to_string());
 
         let permission_btn = |label: &'static str, level: PermissionLevel, id: &'static str| {
             let active = current_perm == level;
@@ -525,7 +769,7 @@ impl DeskMeshApp {
             .child(
                 GroupBox::new()
                     .outline()
-                    .title("One-Time Pairing Code (SPAKE2 · M1)")
+                    .title("One-Time Pairing Code (SPAKE2)")
                     .child(
                         h_flex()
                             .items_center()
@@ -541,9 +785,9 @@ impl DeskMeshApp {
                                     )
                                     .child(
                                         Label::new(if stopped {
-                                            "Emergency Stop active — remote control suspended."
+                                            "Emergency Stop active — remote control suspended.".to_string()
                                         } else {
-                                            "Ready to advertise on LAN once M1 discovery is enabled."
+                                            format!("Local Ed25519 fingerprint: fp:{fp}")
                                         })
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground),
@@ -555,7 +799,7 @@ impl DeskMeshApp {
                                     .icon(IconName::RefreshCw)
                                     .label("Regenerate Code")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.rotate_pairing_code();
+                                        this.pairing_code = generate_pairing_code();
                                         cx.notify();
                                     })),
                             ),
@@ -647,13 +891,15 @@ fn main() {
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
 
-            let bounds = Bounds::centered(None, size(px(1080.0), px(700.0)), cx);
+            let bounds = Bounds::centered(None, size(px(1080.0), px(720.0)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             };
 
-            gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| DeskMeshApp::new()))
-                .detach_and_log_err(cx);
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| DeskMeshApp::new(window, cx))
+            })
+            .detach_and_log_err(cx);
         });
 }

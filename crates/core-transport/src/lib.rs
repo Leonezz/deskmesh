@@ -1,5 +1,6 @@
 pub mod endpoint;
 pub mod framing;
+pub mod ipc;
 pub mod tls;
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,7 @@ pub use framing::{
     ALPN_CONTROL, ALPN_PAIRING, MAX_FRAME_BYTES, StreamKind, read_frame, read_stream_kind,
     write_frame, write_stream_kind,
 };
+pub use ipc::{default_controller_ipc_path, default_worker_ipc_path, expand_ipc_path, ipc_call, serve_ipc};
 pub use tls::{build_client_config, build_server_config, extract_alpn, extract_peer_fingerprint};
 
 /// Configuration for the QUIC + mTLS transport layer.

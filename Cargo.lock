@@ -1427,7 +1427,9 @@ dependencies = [
  "deskmesh-mcp",
  "deskmesh-node",
  "deskmesh-protocol",
+ "deskmesh-transport",
  "serde_json",
+ "tokio",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1441,6 +1443,8 @@ dependencies = [
  "deskmesh-protocol",
  "deskmesh-transport",
  "serde",
+ "thiserror 2.0.21",
+ "tokio",
  "tracing",
 ]
 
@@ -1467,12 +1471,15 @@ name = "deskmesh-desktop"
 version = "0.1.0"
 dependencies = [
  "deskmesh-controller",
+ "deskmesh-crypto",
  "deskmesh-discovery",
  "deskmesh-mcp",
  "deskmesh-node",
  "deskmesh-protocol",
+ "deskmesh-transport",
  "gpui-kit",
  "gpui_platform",
+ "tokio",
 ]
 
 [[package]]
@@ -1518,11 +1525,11 @@ version = "0.1.0"
 dependencies = [
  "deskmesh-crypto",
  "deskmesh-discovery",
- "deskmesh-exec",
- "deskmesh-gui",
  "deskmesh-protocol",
  "deskmesh-transport",
  "serde",
+ "thiserror 2.0.21",
+ "tokio",
  "tracing",
 ]
 
@@ -1546,6 +1553,7 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
