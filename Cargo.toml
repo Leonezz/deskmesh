@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core-protocol",
+    "crates/core-crypto",
+    "crates/core-discovery",
+    "crates/core-transport",
+    "crates/exec-engine",
+    "crates/gui-engine",
+    "crates/node-daemon",
+    "crates/controller",
+    "crates/mcp-server",
+    "apps/cli",
+    "apps/desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Leonezz/deskmesh"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+
+deskmesh-protocol = { path = "crates/core-protocol" }
+deskmesh-crypto = { path = "crates/core-crypto" }
+deskmesh-discovery = { path = "crates/core-discovery" }
+deskmesh-transport = { path = "crates/core-transport" }
+deskmesh-exec = { path = "crates/exec-engine" }
+deskmesh-gui = { path = "crates/gui-engine" }
+deskmesh-node = { path = "crates/node-daemon" }
+deskmesh-controller = { path = "crates/controller" }
+deskmesh-mcp = { path = "crates/mcp-server" }

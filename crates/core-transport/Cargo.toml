@@ -1,0 +1,12 @@
+[package]
+name = "deskmesh-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+deskmesh-crypto.workspace = true
+deskmesh-protocol.workspace = true
+serde.workspace = true
+thiserror.workspace = true

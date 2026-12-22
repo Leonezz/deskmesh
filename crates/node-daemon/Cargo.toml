@@ -1,0 +1,16 @@
+[package]
+name = "deskmesh-node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+deskmesh-crypto.workspace = true
+deskmesh-discovery.workspace = true
+deskmesh-exec.workspace = true
+deskmesh-gui.workspace = true
+deskmesh-protocol.workspace = true
+deskmesh-transport.workspace = true
+serde.workspace = true
+tracing.workspace = true

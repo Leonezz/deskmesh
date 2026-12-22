@@ -1,0 +1,17 @@
+# Rust build outputs
+/target
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE / editors
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Logs & local runtime state
+*.log
+.deskmesh/
+trusted_peers.json

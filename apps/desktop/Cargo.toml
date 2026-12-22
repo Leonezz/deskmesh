@@ -1,0 +1,25 @@
+[package]
+name = "deskmesh-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "deskmesh-desktop"
+path = "src/main.rs"
+
+[dependencies]
+deskmesh-controller.workspace = true
+deskmesh-discovery.workspace = true
+deskmesh-mcp.workspace = true
+deskmesh-node.workspace = true
+deskmesh-protocol.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { workspace = true, features = ["x11", "wayland"] }

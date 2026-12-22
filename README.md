@@ -1,0 +1,112 @@
+# DeskMesh
+
+> **LAN-native cross-platform desktop mesh & unified MCP control plane for AI agents (Rust + GPUI).**
+> 面向 AI Agent 的跨平台局域网桌面网格与统一 MCP 控制平面（Rust + GPUI）。
+
+DeskMesh lets an AI coding agent on your primary machine (e.g., macOS) discover, pair with, transfer installers to, execute commands on, and visually test GUI apps across your Windows and Linux machines — all through a single native binary and a single aggregated MCP server.
+
+---
+
+## Key Design Principles
+
+- **One binary, two roles**: Run as a **Controller** (on your primary workstation) or a **Node** (on each test machine).
+- **Decoupled headless core**: The daemon, transport, execution engine, and MCP server never depend on GPUI, so headless Linux servers, Windows Session 0 services, and `stdio` MCP subprocesses run without a GPU context.
+- **Zero-config discovery, strong security**: mDNS (`_deskmesh._tcp.local.`) discovers LAN peers automatically; first-time trust uses a 6-digit SPAKE2 pairing code that exchanges long-term Ed25519 / mTLS certificates.
+- **Control/data separation**: Large installers and logs stream directly over dedicated QUIC streams with SHA-256 verification — never routed through LLM context windows.
+- **Human-in-the-loop safety**: Every Node exposes permission tiers (`ReadOnly`, `TestMode`, `FullControl`), an audit timeline, and a hardware/UI emergency Kill Switch.
+
+---
+
+## Architecture Overview
+
+```text
+                ┌────────────────────────────────────────────────────┐
+                │                 Controller (macOS)                 │
+                │                                                    │
+                │  [AI Agent] ──(MCP stdio / HTTP)──▶ [mcp-server]   │
+                │                                          │         │
+                │  [GPUI Desktop App] ◀───(Local IPC)──────┤         │
+                │                                          ▼         │
+                │                                  [controller-core] │
+                └──────────────────────────────────────────┬─────────┘
+                                                           │
+                    mDNS discovery + 6-digit SPAKE2 + QUIC/mTLS direct link
+                                     ┌─────────────────────┴─────────────────────┐
+                                     ▼                                           ▼
+                    ┌─────────────────────────────────┐         ┌─────────────────────────────────┐
+                    │         Windows Node            │         │          Linux Node             │
+                    │  [GPUI Tray/Panel] ◀─(Pipe)─┐   │         │  [GPUI Tray/Panel] ◀─(UDS)─┐    │
+                    │  [Desktop Worker (UIA/DXGI)]    │         │  [Desktop Worker (X11/    │    │
+                    │           ▲ (Named Pipe)        │         │    AT-SPI / Portal)]      │    │
+                    │  [Node Daemon (QUIC/File/Shell)]│         │  [Node Daemon (QUIC/File/ │    │
+                    └─────────────────────────────────┘         │    Shell)] (headless ok)  │    │
+                                                                └─────────────────────────────────┘
+```
+
+---
+
+## Workspace Layout
+
+```text
+deskmesh/
+├── Cargo.toml                  # Workspace root & shared dependency pins
+├── docs/
+│   ├── ARCHITECTURE.md         # System architecture & platform strategies
+│   ├── PROTOCOL.md             # mDNS, SPAKE2/mTLS, QUIC framing & MCP tool schemas
+│   └── ROADMAP.md              # Milestones M0–M4 and acceptance criteria
+├── crates/
+│   ├── core-protocol/          # Shared types, RPC frames, file transfer & MCP specs
+│   ├── core-crypto/            # Identity fingerprints, SPAKE2 pairing & mTLS trust store
+│   ├── core-discovery/         # mDNS discovery trait & service constants
+│   ├── core-transport/         # QUIC multiplex stream kinds & transfer progress
+│   ├── exec-engine/            # Cross-platform Shell / PTY & process manager traits
+│   ├── gui-engine/             # Cross-platform screen observation & UI action traits
+│   ├── node-daemon/            # Node runtime config & atomic KillSwitch
+│   ├── controller/             # Controller config & paired/discovered NodeRegistry
+│   └── mcp-server/             # Aggregated MCP server spec & transport config
+└── apps/
+    ├── cli/                    # Unified headless binary (`deskmesh`)
+    └── desktop/                # Native Rust GPUI 0.3.0 app (`deskmesh-desktop`)
+```
+
+---
+
+## Quickstart
+
+```bash
+# Run all workspace unit tests
+cargo test --workspace
+
+# Inspect CLI commands and status
+cargo run -p deskmesh -- --help
+cargo run -p deskmesh -- status
+
+# Launch the GPUI desktop shell (M0 preview)
+cargo run -p deskmesh-desktop
+```
+
+### Linux Build Prerequisites (for `deskmesh-desktop`)
+
+On Ubuntu/Debian, install the system libraries required by GPUI before building `deskmesh-desktop`:
+
+```bash
+sudo apt-get install -y \
+  libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-dev \
+  libwayland-dev libvulkan-dev libfontconfig1-dev libasound2-dev pkg-config
+```
+
+The headless workspace (`cargo test --workspace --exclude deskmesh-desktop` and `cargo build -p deskmesh`) requires no GUI system dependencies.
+
+---
+
+## Documentation & Roadmap
+
+- [Architecture Design (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)
+- [Protocol & MCP Contracts (`docs/PROTOCOL.md`)](docs/PROTOCOL.md)
+- [Roadmap (`docs/ROADMAP.md`)](docs/ROADMAP.md)
+
+Current status: **M0 — Bootstrap & Architecture** (workspace skeleton, protocol contracts, GPUI shell, CI, and issue tracker initialized). See [GitHub Milestones](https://github.com/Leonezz/deskmesh/milestones) to follow progress.
+
+## License
+
+[MIT](LICENSE)
