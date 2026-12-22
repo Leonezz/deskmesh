@@ -4,9 +4,13 @@ use deskmesh_crypto::{
 };
 use deskmesh_discovery::{DiscoveredPeer, DiscoveryBackend, MdnsDiscovery};
 use deskmesh_exec::{ExecEngine, ExecRequest, LocalExecEngine, ProcessId, ProcessStatus};
+use deskmesh_gui::{
+    GuardedGuiEngine, GuiEngine, LocalGuiEngine, NormalizedRect, ObserveMode, UiAction,
+};
 use deskmesh_protocol::{
-    Arch, ControlRequest, ControlResponse, NodeId, NodeInfo, NodeStatus, OsKind, PROTOCOL_VERSION,
-    PairingCode, PermissionLevel, ProcessStatusDto,
+    Arch, ControlRequest, ControlResponse, NodeId, NodeInfo, NodeStatus, NormalizedRectDto,
+    ObserveModeDto, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel, ProcessStatusDto,
+    ScreenObservationDto, UiActionDto, UiElementDto,
 };
 use deskmesh_transport::QuicNodeServer;
 use serde::{Deserialize, Serialize};
@@ -129,6 +133,14 @@ pub struct NodeService {
 impl NodeService {
     /// Initialize identity, load trusted peers, bind QUIC server, and optionally start mDNS.
     pub fn start(config: NodeConfig) -> Result<Self, NodeError> {
+        Self::start_with_gui(config, Arc::new(LocalGuiEngine::new()))
+    }
+
+    /// Initialize a `NodeService` using a custom `GuiEngine` (e.g., `DelegatedGuiEngine` or test mock).
+    pub fn start_with_gui(
+        config: NodeConfig,
+        gui_backend: Arc<dyn GuiEngine>,
+    ) -> Result<Self, NodeError> {
         let cert = NodeCertificate::load_or_generate(&config.data_dir, &config.node_id)
             .map_err(|err| NodeError::Crypto(err.to_string()))?;
         let trust_path = config.data_dir.join("trusted_peers.json");
@@ -159,7 +171,13 @@ impl NodeService {
             config.permission,
             kill_switch.flag(),
         ));
+        let gui_engine = Arc::new(GuardedGuiEngine::new(
+            gui_backend,
+            config.permission,
+            kill_switch.flag(),
+        ));
         let exec_handler = exec_engine.clone();
+        let gui_handler = gui_engine.clone();
         let control_handler = Arc::new(move |req: ControlRequest| match req {
             ControlRequest::ExecCommand {
                 command,
@@ -227,6 +245,85 @@ impl NodeService {
                     },
                     Err(err) => ControlResponse::Error {
                         code: "process_kill_error".to_string(),
+                        message: err.to_string(),
+                    },
+                }
+            }
+            ControlRequest::ScreenObserve { mode, max_width } => {
+                let obs_mode = match mode {
+                    ObserveModeDto::Image => ObserveMode::Image,
+                    ObserveModeDto::Tree => ObserveMode::Tree,
+                    ObserveModeDto::TreeAndImage => ObserveMode::TreeAndImage,
+                };
+                match gui_handler.observe(obs_mode, max_width) {
+                    Ok(obs) => ControlResponse::Observation {
+                        observation: ScreenObservationDto {
+                            width: obs.width,
+                            height: obs.height,
+                            image_base64: obs.image_base64,
+                            elements: obs
+                                .elements
+                                .into_iter()
+                                .map(|e| UiElementDto {
+                                    id: e.id,
+                                    role: e.role,
+                                    label: e.label,
+                                    rect: NormalizedRectDto {
+                                        x: e.rect.x,
+                                        y: e.rect.y,
+                                        width: e.rect.width,
+                                        height: e.rect.height,
+                                    },
+                                    enabled: e.enabled,
+                                })
+                                .collect(),
+                            fallback_to_vision: obs.fallback_to_vision,
+                        },
+                    },
+                    Err(err) => ControlResponse::Error {
+                        code: "gui_observe_error".to_string(),
+                        message: err.to_string(),
+                    },
+                }
+            }
+            ControlRequest::UiAction { action } => {
+                let mapped = match action {
+                    UiActionDto::Click { element_id, x, y } => {
+                        UiAction::Click { element_id, x, y }
+                    }
+                    UiActionDto::TypeText {
+                        text,
+                        use_clipboard,
+                    } => UiAction::TypeText {
+                        text,
+                        use_clipboard,
+                    },
+                    UiActionDto::Hotkey { keys } => UiAction::Hotkey { keys },
+                    UiActionDto::Drag {
+                        from_x,
+                        from_y,
+                        to_x,
+                        to_y,
+                    } => UiAction::Drag {
+                        from_x,
+                        from_y,
+                        to_x,
+                        to_y,
+                    },
+                };
+                let _ = NormalizedRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                };
+                match gui_handler.perform(mapped) {
+                    Ok(()) => ControlResponse::UiActionDone {
+                        ok: true,
+                        message: None,
+                    },
+                    Err(err) => ControlResponse::Error {
+                        code: "gui_action_error".to_string(),
                         message: err.to_string(),
                     },
                 }

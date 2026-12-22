@@ -13,6 +13,7 @@ path = "src/main.rs"
 deskmesh-controller.workspace = true
 deskmesh-crypto.workspace = true
 deskmesh-discovery.workspace = true
+deskmesh-gui.workspace = true
 deskmesh-mcp.workspace = true
 deskmesh-node.workspace = true
 deskmesh-protocol.workspace = true

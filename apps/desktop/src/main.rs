@@ -6,6 +6,7 @@ use deskmesh_discovery::{
     DEFAULT_QUIC_PORT, DiscoveredPeer, DiscoveryBackend, DiscoveryEvent, MDNS_SERVICE_TYPE,
     MdnsDiscovery,
 };
+use deskmesh_gui::{CheckStatus, check_platform_environment};
 use deskmesh_mcp::core_tool_specs;
 use deskmesh_node::KillSwitch;
 use deskmesh_protocol::{
@@ -753,14 +754,36 @@ impl DeskMeshApp {
             }
         };
 
-        let check_row = |title: &'static str, tag: Tag| {
-            h_flex()
-                .items_center()
-                .justify_between()
-                .py_2()
-                .child(Label::new(title).text_sm())
-                .child(tag)
-        };
+        let checks = check_platform_environment();
+        let mut checklist_body = v_flex();
+        for (idx, item) in checks.into_iter().enumerate() {
+            if idx > 0 {
+                checklist_body = checklist_body.child(Separator::horizontal());
+            }
+            let badge = match item.status {
+                CheckStatus::Ok => Tag::success().outline().small().child("OK"),
+                CheckStatus::Warning => Tag::warning().outline().small().child("Check"),
+                CheckStatus::ActionRequired => Tag::info().outline().small().child("Action"),
+            };
+            checklist_body = checklist_body.child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .py_2()
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .child(Label::new(item.title).text_sm())
+                            .child(
+                                Label::new(item.detail)
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground),
+                            ),
+                    )
+                    .child(badge),
+            );
+        }
 
         v_flex()
             .flex_1()
@@ -834,24 +857,8 @@ impl DeskMeshApp {
             .child(
                 GroupBox::new()
                     .outline()
-                    .title("Platform Environment Checklist")
-                    .child(
-                        v_flex()
-                            .child(check_row(
-                                "macOS Screen Recording & Accessibility",
-                                Tag::info().outline().small().child("M3 gui-engine"),
-                            ))
-                            .child(Separator::horizontal())
-                            .child(check_row(
-                                "Windows Session 0 / UAC Worker Split",
-                                Tag::warning().outline().small().child("M4 hardening"),
-                            ))
-                            .child(Separator::horizontal())
-                            .child(check_row(
-                                "Linux X11 / Wayland Portal restore_token",
-                                Tag::info().outline().small().child("M3 gui-engine"),
-                            )),
-                    ),
+                    .title("Platform Environment Checklist (Live)")
+                    .child(checklist_body),
             )
     }
 }

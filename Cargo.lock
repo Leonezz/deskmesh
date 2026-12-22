@@ -1479,6 +1479,7 @@ dependencies = [
  "deskmesh-controller",
  "deskmesh-crypto",
  "deskmesh-discovery",
+ "deskmesh-gui",
  "deskmesh-mcp",
  "deskmesh-node",
  "deskmesh-protocol",
@@ -1513,8 +1514,12 @@ dependencies = [
 name = "deskmesh-gui"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "deskmesh-protocol",
+ "image",
  "serde",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -1542,12 +1547,15 @@ dependencies = [
 name = "deskmesh-node"
 version = "0.1.0"
 dependencies = [
+ "deskmesh-controller",
  "deskmesh-crypto",
  "deskmesh-discovery",
  "deskmesh-exec",
+ "deskmesh-gui",
  "deskmesh-protocol",
  "deskmesh-transport",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
