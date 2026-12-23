@@ -1,8 +1,9 @@
 use crate::{CryptoError, Fingerprint, TrustStore, TrustedPeer};
-use deskmesh_protocol::NodeId;
+use deskmesh_protocol::{NodeId, atomic_write};
+use parking_lot::RwLock;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 /// In-memory thread-safe `TrustStore` suitable for tests and runtime sharing with TLS verifiers.
 #[derive(Debug, Default, Clone)]
@@ -24,28 +25,18 @@ impl InMemoryTrustStore {
 
 impl TrustStore for InMemoryTrustStore {
     fn list_peers(&self) -> Result<Vec<TrustedPeer>, CryptoError> {
-        let guard = self
-            .peers
-            .read()
-            .map_err(|_| CryptoError::Io("trust store read lock poisoned".to_string()))?;
-        Ok(guard.clone())
+        Ok(self.peers.read().clone())
     }
 
-    fn save_peer(&mut self, peer: TrustedPeer) -> Result<(), CryptoError> {
-        let mut guard = self
-            .peers
-            .write()
-            .map_err(|_| CryptoError::Io("trust store write lock poisoned".to_string()))?;
+    fn save_peer(&self, peer: TrustedPeer) -> Result<(), CryptoError> {
+        let mut guard = self.peers.write();
         guard.retain(|existing| existing.node_id != peer.node_id);
         guard.push(peer);
         Ok(())
     }
 
-    fn remove_peer(&mut self, node_id: &NodeId) -> Result<(), CryptoError> {
-        let mut guard = self
-            .peers
-            .write()
-            .map_err(|_| CryptoError::Io("trust store write lock poisoned".to_string()))?;
+    fn remove_peer(&self, node_id: &NodeId) -> Result<(), CryptoError> {
+        let mut guard = self.peers.write();
         let before = guard.len();
         guard.retain(|existing| &existing.node_id != node_id);
         if guard.len() == before {
@@ -55,22 +46,23 @@ impl TrustStore for InMemoryTrustStore {
     }
 
     fn contains(&self, fingerprint: &Fingerprint) -> Result<bool, CryptoError> {
-        let guard = self
+        Ok(self
             .peers
             .read()
-            .map_err(|_| CryptoError::Io("trust store read lock poisoned".to_string()))?;
-        Ok(guard.iter().any(|p| &p.fingerprint == fingerprint))
+            .iter()
+            .any(|p| &p.fingerprint == fingerprint))
     }
 
     fn get_by_fingerprint(
         &self,
         fingerprint: &Fingerprint,
     ) -> Result<Option<TrustedPeer>, CryptoError> {
-        let guard = self
+        Ok(self
             .peers
             .read()
-            .map_err(|_| CryptoError::Io("trust store read lock poisoned".to_string()))?;
-        Ok(guard.iter().find(|p| &p.fingerprint == fingerprint).cloned())
+            .iter()
+            .find(|p| &p.fingerprint == fingerprint)
+            .cloned())
     }
 }
 
@@ -78,7 +70,7 @@ impl TrustStore for InMemoryTrustStore {
 #[derive(Debug, Clone)]
 pub struct FileTrustStore {
     path: PathBuf,
-    inner: Arc<RwLock<Vec<TrustedPeer>>>,
+    inner: InMemoryTrustStore,
 }
 
 impl FileTrustStore {
@@ -96,7 +88,7 @@ impl FileTrustStore {
 
         Ok(Self {
             path,
-            inner: Arc::new(RwLock::new(peers)),
+            inner: InMemoryTrustStore::from_peers(peers),
         })
     }
 
@@ -105,48 +97,27 @@ impl FileTrustStore {
     }
 
     fn flush(&self, peers: &[TrustedPeer]) -> Result<(), CryptoError> {
-        if let Some(parent) = self.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|err| {
-                    CryptoError::Io(format!("create dir {}: {err}", parent.display()))
-                })?;
-            }
-        }
         let encoded = serde_json::to_vec_pretty(peers)
             .map_err(|err| CryptoError::Io(format!("serialize trust store: {err}")))?;
-        let tmp_path = self.path.with_extension("json.tmp");
-        fs::write(&tmp_path, encoded)
-            .map_err(|err| CryptoError::Io(format!("write {}: {err}", tmp_path.display())))?;
-        fs::rename(&tmp_path, &self.path)
-            .map_err(|err| CryptoError::Io(format!("rename to {}: {err}", self.path.display())))?;
-        Ok(())
+        atomic_write(&self.path, &encoded, true)
+            .map_err(|err| CryptoError::Io(format!("write {}: {err}", self.path.display())))
     }
 }
 
 impl TrustStore for FileTrustStore {
     fn list_peers(&self) -> Result<Vec<TrustedPeer>, CryptoError> {
-        let guard = self
-            .inner
-            .read()
-            .map_err(|_| CryptoError::Io("trust store read lock poisoned".to_string()))?;
-        Ok(guard.clone())
+        self.inner.list_peers()
     }
 
-    fn save_peer(&mut self, peer: TrustedPeer) -> Result<(), CryptoError> {
-        let mut guard = self
-            .inner
-            .write()
-            .map_err(|_| CryptoError::Io("trust store write lock poisoned".to_string()))?;
+    fn save_peer(&self, peer: TrustedPeer) -> Result<(), CryptoError> {
+        let mut guard = self.inner.peers.write();
         guard.retain(|existing| existing.node_id != peer.node_id);
         guard.push(peer);
         self.flush(&guard)
     }
 
-    fn remove_peer(&mut self, node_id: &NodeId) -> Result<(), CryptoError> {
-        let mut guard = self
-            .inner
-            .write()
-            .map_err(|_| CryptoError::Io("trust store write lock poisoned".to_string()))?;
+    fn remove_peer(&self, node_id: &NodeId) -> Result<(), CryptoError> {
+        let mut guard = self.inner.peers.write();
         let before = guard.len();
         guard.retain(|existing| &existing.node_id != node_id);
         if guard.len() == before {
@@ -156,21 +127,13 @@ impl TrustStore for FileTrustStore {
     }
 
     fn contains(&self, fingerprint: &Fingerprint) -> Result<bool, CryptoError> {
-        let guard = self
-            .inner
-            .read()
-            .map_err(|_| CryptoError::Io("trust store read lock poisoned".to_string()))?;
-        Ok(guard.iter().any(|p| &p.fingerprint == fingerprint))
+        self.inner.contains(fingerprint)
     }
 
     fn get_by_fingerprint(
         &self,
         fingerprint: &Fingerprint,
     ) -> Result<Option<TrustedPeer>, CryptoError> {
-        let guard = self
-            .inner
-            .read()
-            .map_err(|_| CryptoError::Io("trust store read lock poisoned".to_string()))?;
-        Ok(guard.iter().find(|p| &p.fingerprint == fingerprint).cloned())
+        self.inner.get_by_fingerprint(fingerprint)
     }
 }

@@ -32,11 +32,33 @@ fn fill_rect(img: &mut RgbImage, x0: u32, y0: u32, w: u32, h: u32, color: Rgb<u8
     }
 }
 
-fn stroke_rect(img: &mut RgbImage, x0: u32, y0: u32, w: u32, h: u32, thickness: u32, color: Rgb<u8>) {
+fn stroke_rect(
+    img: &mut RgbImage,
+    x0: u32,
+    y0: u32,
+    w: u32,
+    h: u32,
+    thickness: u32,
+    color: Rgb<u8>,
+) {
     fill_rect(img, x0, y0, w, thickness, color);
-    fill_rect(img, x0, y0.saturating_add(h).saturating_sub(thickness), w, thickness, color);
+    fill_rect(
+        img,
+        x0,
+        y0.saturating_add(h).saturating_sub(thickness),
+        w,
+        thickness,
+        color,
+    );
     fill_rect(img, x0, y0, thickness, h, color);
-    fill_rect(img, x0.saturating_add(w).saturating_sub(thickness), y0, thickness, h, color);
+    fill_rect(
+        img,
+        x0.saturating_add(w).saturating_sub(thickness),
+        y0,
+        thickness,
+        h,
+        color,
+    );
 }
 
 fn draw_id_badge(img: &mut RgbImage, x: u32, y: u32, id: u32, bg: Rgb<u8>, fg: Rgb<u8>) {
@@ -98,28 +120,27 @@ pub fn draw_set_of_mark_overlay(img: &mut RgbImage, elements: &[UiElement]) {
     }
 }
 
-/// Downscale a PNG/JPEG image to at most `max_width` pixels and return encoded PNG bytes.
-pub fn downscale_and_encode_png(
-    raw_bytes: &[u8],
+/// Downscale a decoded image to at most `max_width` pixels, optionally draw Set-of-Mark overlays,
+/// and return encoded PNG bytes.
+pub fn downscale_and_encode_image(
+    mut img: image::DynamicImage,
     max_width: Option<u32>,
     elements: Option<&[UiElement]>,
 ) -> Result<(u32, u32, Vec<u8>), GuiError> {
-    let mut img = image::load_from_memory(raw_bytes)
-        .map_err(|err| GuiError::ActionFailed(format!("decode screenshot: {err}")))?;
-
-    if let Some(max_w) = max_width {
-        if max_w > 0 && img.width() > max_w {
-            let ratio = max_w as f32 / img.width() as f32;
-            let new_h = ((img.height() as f32) * ratio).round().max(1.0) as u32;
-            img = img.resize_exact(max_w, new_h, FilterType::Triangle);
-        }
+    if let Some(max_w) = max_width
+        && max_w > 0
+        && img.width() > max_w
+    {
+        let ratio = max_w as f32 / img.width() as f32;
+        let new_h = ((img.height() as f32) * ratio).round().max(1.0) as u32;
+        img = img.resize_exact(max_w, new_h, FilterType::Triangle);
     }
 
     let mut rgb = img.to_rgb8();
-    if let Some(elems) = elements {
-        if !elems.is_empty() {
-            draw_set_of_mark_overlay(&mut rgb, elems);
-        }
+    if let Some(elems) = elements
+        && !elems.is_empty()
+    {
+        draw_set_of_mark_overlay(&mut rgb, elems);
     }
 
     let (w, h) = rgb.dimensions();
@@ -128,6 +149,17 @@ pub fn downscale_and_encode_png(
         .write_to(&mut out, ImageFormat::Png)
         .map_err(|err| GuiError::ActionFailed(format!("encode PNG: {err}")))?;
     Ok((w, h, out.into_inner()))
+}
+
+/// Downscale a PNG/JPEG image to at most `max_width` pixels and return encoded PNG bytes.
+pub fn downscale_and_encode_png(
+    raw_bytes: &[u8],
+    max_width: Option<u32>,
+    elements: Option<&[UiElement]>,
+) -> Result<(u32, u32, Vec<u8>), GuiError> {
+    let img = image::load_from_memory(raw_bytes)
+        .map_err(|err| GuiError::ActionFailed(format!("decode screenshot: {err}")))?;
+    downscale_and_encode_image(img, max_width, elements)
 }
 
 /// Base64-encode PNG bytes for transport inside `ScreenObservation`.

@@ -74,10 +74,13 @@ Controller                                      Node
 
 ## 4. 本地 IPC 协议
 
-Controller / Node Daemon 与本机 GPUI 桌面端、CLI、MCP Server 之间通过本地 IPC 通信：
-- **macOS / Linux**：Unix Domain Socket（`~/.deskmesh/controller.sock` 或 `$XDG_RUNTIME_DIR/deskmesh/controller.sock`）
-- **Windows**：Named Pipe（`\\.\pipe\deskmesh-controller`）
-- 帧格式与控制面一致：`u32_be length` + UTF-8 JSON。
+Controller / Node Daemon / Desktop Worker 与本机 GPUI 桌面端、CLI、MCP Server 之间通过本地 IPC 通信：
+- **macOS**：`~/.deskmesh/{controller,node,worker}.sock`（Unix Socket 权限 `0o600`）
+- **Linux**：优先 `$XDG_RUNTIME_DIR/deskmesh/{controller,node,worker}.sock`，回落 `~/.deskmesh/`（Unix Socket 权限 `0o600`）
+- **Windows**：Named Pipe（`\\.\pipe\deskmesh-controller`、`\\.\pipe\deskmesh-node`、`\\.\pipe\deskmesh-worker`）
+- 帧格式与控制面一致：`u32_be length` + UTF-8 JSON（复用 `deskmesh-transport::framing`）。
+- 远程控制请求统一经由 `IpcRequest::ForwardControl { node, request }` 信封转发至 Node；权限变更仅开放于本地 `NodeIpcRequest::SetPermission`。
+- 文件拉取（`Pull`）流响应以 `PullStreamStart::Ready(FileTransferHeader)` / `PullStreamStart::Error { message }` 开头，传输过程单遍流式计算 SHA-256 并在 `FileTransferTrailer` 中校验。
 
 ---
 

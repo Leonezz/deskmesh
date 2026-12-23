@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 struct InProcessBackend {
     controller: Arc<ControllerService>,
@@ -34,6 +35,7 @@ async fn mcp_end_to_end_push_exec_process_and_pull() {
             display_name: "e2e-node".to_string(),
             permission: PermissionLevel::TestMode,
             listen_port: 0,
+            ipc_path: dir.path().join("node.sock").to_string_lossy().into_owned(),
             enable_mdns: false,
             data_dir: dir.path().join("node"),
         })
@@ -41,9 +43,11 @@ async fn mcp_end_to_end_push_exec_process_and_pull() {
     );
     let pairing_code = node.open_pairing_code();
     let node_addr = format!("127.0.0.1:{}", node.local_addr().port());
+    let cancel = CancellationToken::new();
+    let node_cancel = cancel.clone();
     let node_task = {
         let n = node.clone();
-        tokio::spawn(async move { n.run().await })
+        tokio::spawn(async move { n.run(node_cancel).await })
     };
 
     let controller = Arc::new(
@@ -89,7 +93,12 @@ async fn mcp_end_to_end_push_exec_process_and_pull() {
             })),
         )
         .await;
-    assert_eq!(push_res.is_error, Some(false), "push error: {:?}", push_res.content);
+    assert_eq!(
+        push_res.is_error,
+        Some(false),
+        "push error: {:?}",
+        push_res.content
+    );
 
     // 3. exec_command verifying pushed file content
     let cmd = if cfg!(windows) {
@@ -106,13 +115,18 @@ async fn mcp_end_to_end_push_exec_process_and_pull() {
             })),
         )
         .await;
-    assert_eq!(exec_res.is_error, Some(false), "exec error: {:?}", exec_res.content);
+    assert_eq!(
+        exec_res.is_error,
+        Some(false),
+        "exec error: {:?}",
+        exec_res.content
+    );
     let exec_text = serde_json::to_string(&exec_res.content).unwrap();
     assert!(exec_text.contains("hello from deskmesh mcp"));
 
     // 4. process_start -> process_poll -> process_kill
     let bg_cmd = if cfg!(windows) {
-        "Write-Output 'bg-ready'; Start-Sleep -Seconds 5"
+        "Write-Output 'bg-ready'; Start-Sleep -Seconds 15"
     } else {
         "echo bg-ready; sleep 5"
     };
@@ -130,7 +144,10 @@ async fn mcp_end_to_end_push_exec_process_and_pull() {
         .map(|t| t.text.clone())
         .unwrap();
     let parsed: Value = serde_json::from_str(&start_json_str).unwrap();
-    let pid = parsed["response"]["process_id"].as_str().unwrap().to_string();
+    let pid = parsed["response"]["process_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let kill_res = mcp
         .dispatch_tool(
@@ -156,5 +173,6 @@ async fn mcp_end_to_end_push_exec_process_and_pull() {
     assert_eq!(std::fs::read(&pulled).unwrap(), b"hello from deskmesh mcp");
 
     node.shutdown();
+    cancel.cancel();
     let _ = node_task.await;
 }

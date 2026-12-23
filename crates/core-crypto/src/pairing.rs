@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::time::{SystemTime, UNIX_EPOCH};
+use subtle::ConstantTimeEq;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -69,6 +70,17 @@ pub struct PairComplete {
     pub error: Option<String>,
 }
 
+/// Tagged envelope unifying all messages exchanged on `deskmesh-pair/1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "frame", rename_all = "snake_case")]
+pub enum PairingFrame {
+    Init(PairInit),
+    Challenge(PairChallenge),
+    Confirm(PairConfirm),
+    Complete(PairComplete),
+    Error { reason: String },
+}
+
 /// One-time 6-digit pairing ticket held on the Node side.
 #[derive(Debug, Clone)]
 pub struct PairingTicket {
@@ -95,13 +107,19 @@ impl PairingTicket {
     /// Consume one pairing attempt, returning an error if expired, exhausted, or already used.
     pub fn consume_attempt(&mut self, now_unix_secs: u64) -> Result<(), CryptoError> {
         if self.used {
-            return Err(CryptoError::PairingFailed("pairing code already used".to_string()));
+            return Err(CryptoError::PairingFailed(
+                "pairing code already used".to_string(),
+            ));
         }
         if now_unix_secs >= self.expires_at_unix_secs {
-            return Err(CryptoError::PairingFailed("pairing code expired".to_string()));
+            return Err(CryptoError::PairingFailed(
+                "pairing code expired".to_string(),
+            ));
         }
         if self.attempts_remaining == 0 {
-            return Err(CryptoError::PairingFailed("pairing attempts exhausted".to_string()));
+            return Err(CryptoError::PairingFailed(
+                "pairing attempts exhausted".to_string(),
+            ));
         }
         self.attempts_remaining -= 1;
         Ok(())
@@ -206,10 +224,9 @@ impl ControllerPairer {
             ));
         }
 
-        let spake = self
-            .spake
-            .take()
-            .ok_or_else(|| CryptoError::PairingFailed("SPAKE2 state already consumed".to_string()))?;
+        let spake = self.spake.take().ok_or_else(|| {
+            CryptoError::PairingFailed("SPAKE2 state already consumed".to_string())
+        })?;
         let shared_key = spake
             .finish(&challenge.spake_msg_b)
             .map_err(|err| CryptoError::PairingFailed(format!("SPAKE2 finish failed: {err}")))?;
@@ -254,10 +271,11 @@ impl ControllerPairer {
             ));
         }
 
-        let expected = self
-            .expected_mac_b
-            .ok_or_else(|| CryptoError::PairingFailed("challenge step not completed".to_string()))?;
-        if expected != complete.mac_b {
+        let expected = self.expected_mac_b.ok_or_else(|| {
+            CryptoError::PairingFailed("challenge step not completed".to_string())
+        })?;
+        let mac_ok: bool = expected.as_slice().ct_eq(complete.mac_b.as_slice()).into();
+        if !mac_ok {
             return Err(CryptoError::PairingFailed(
                 "node confirmation MAC mismatch".to_string(),
             ));
@@ -336,7 +354,10 @@ impl NodePairer {
     }
 
     /// Verify the controller's `PairConfirm` MAC and produce `PairComplete` + `TrustedPeer`.
-    pub fn verify_confirm(self, confirm: PairConfirm) -> Result<(PairComplete, TrustedPeer), CryptoError> {
+    pub fn verify_confirm(
+        self,
+        confirm: PairConfirm,
+    ) -> Result<(PairComplete, TrustedPeer), CryptoError> {
         verify_mac(
             &self.shared_key,
             ROLE_CONTROLLER,

@@ -1,30 +1,21 @@
-use serde::{Deserialize, Serialize};
+use deskmesh_protocol::{CheckStatus, DeskMeshPaths, PlatformCheckItem};
 use std::path::PathBuf;
-
-/// Health check severity shown in the Node view and diagnostics CLI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CheckStatus {
-    Ok,
-    Warning,
-    ActionRequired,
-}
-
-/// Single platform environment readiness check item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlatformCheckItem {
-    pub title: String,
-    pub detail: String,
-    pub status: CheckStatus,
-}
 
 /// Default location for persisted Linux Wayland `xdg-desktop-portal` restore tokens.
 pub fn wayland_restore_token_path() -> PathBuf {
-    let base = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."));
-    base.join(".deskmesh").join("wayland_portal_token")
+    DeskMeshPaths::wayland_restore_token_path()
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXIsProcessTrusted() -> bool;
 }
 
 /// Run lightweight, non-blocking platform environment readiness checks for the current host.
@@ -33,17 +24,35 @@ pub fn check_platform_environment() -> Vec<PlatformCheckItem> {
 
     #[cfg(target_os = "macos")]
     {
+        let screen_ok = unsafe { CGPreflightScreenCaptureAccess() };
         items.push(PlatformCheckItem {
             title: "macOS Screen Recording Permission".to_string(),
-            detail: "Required by screencapture; grant in System Settings → Privacy & Security."
-                .to_string(),
-            status: CheckStatus::ActionRequired,
+            detail: if screen_ok {
+                "Granted for native ScreenCaptureKit / xcap capture.".to_string()
+            } else {
+                "Required for screen capture; grant in System Settings → Privacy & Security."
+                    .to_string()
+            },
+            status: if screen_ok {
+                CheckStatus::Ok
+            } else {
+                CheckStatus::ActionRequired
+            },
         });
+
+        let ax_ok = unsafe { AXIsProcessTrusted() };
         items.push(PlatformCheckItem {
             title: "macOS Accessibility Permission".to_string(),
-            detail: "Required for UI element tree inspection and synthetic clicks/hotkeys."
-                .to_string(),
-            status: CheckStatus::ActionRequired,
+            detail: if ax_ok {
+                "Granted for synthetic pointer and keyboard input.".to_string()
+            } else {
+                "Required for UI element tree inspection and synthetic clicks/hotkeys.".to_string()
+            },
+            status: if ax_ok {
+                CheckStatus::Ok
+            } else {
+                CheckStatus::ActionRequired
+            },
         });
     }
 
@@ -120,8 +129,7 @@ pub fn check_platform_environment() -> Vec<PlatformCheckItem> {
 
     items.push(PlatformCheckItem {
         title: "Clipboard-Safe Text Input".to_string(),
-        detail: "Save → UTF-8 Write → Paste → Restore enabled to prevent IME garbling."
-            .to_string(),
+        detail: "Native arboard Save → UTF-8 Write → Paste → Restore enabled.".to_string(),
         status: CheckStatus::Ok,
     });
 

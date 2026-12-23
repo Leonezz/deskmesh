@@ -2,7 +2,7 @@ pub mod identity;
 pub mod pairing;
 pub mod trust_store;
 
-use deskmesh_protocol::{Arch, NodeId, OsKind, PairingCode};
+use deskmesh_protocol::{Arch, NodeId, OsKind};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use thiserror::Error;
@@ -10,8 +10,8 @@ use thiserror::Error;
 pub use identity::{NodeCertificate, fingerprint_from_cert_der};
 pub use pairing::{
     ControllerPairer, DEFAULT_MAX_PAIRING_ATTEMPTS, DEFAULT_PAIRING_TTL_SECS, NodePairer,
-    PairChallenge, PairComplete, PairConfirm, PairInit, PairingTicket, generate_pairing_code,
-    unix_now_secs,
+    PairChallenge, PairComplete, PairConfirm, PairInit, PairingFrame, PairingTicket,
+    generate_pairing_code, unix_now_secs,
 };
 pub use trust_store::{FileTrustStore, InMemoryTrustStore};
 
@@ -74,28 +74,14 @@ pub struct TrustedPeer {
     pub paired_at_unix_secs: u64,
 }
 
-/// State machine representing an in-progress SPAKE2 6-digit pairing session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PairingState {
-    Idle,
-    AwaitingCode {
-        code: PairingCode,
-        expires_at_unix_secs: u64,
-        attempts_remaining: u8,
-    },
-    Verified {
-        peer_fingerprint: Fingerprint,
-    },
-    Failed {
-        reason: String,
-    },
-}
-
-/// Persistence contract for trusted peer identities.
+/// Thread-safe persistence contract for trusted peer identities.
+///
+/// Uses interior mutability (`&self`) so a single `Arc<dyn TrustStore>` can be shared
+/// directly between TLS certificate verifiers and pairing handlers.
 pub trait TrustStore: Send + Sync {
     fn list_peers(&self) -> Result<Vec<TrustedPeer>, CryptoError>;
-    fn save_peer(&mut self, peer: TrustedPeer) -> Result<(), CryptoError>;
-    fn remove_peer(&mut self, node_id: &NodeId) -> Result<(), CryptoError>;
+    fn save_peer(&self, peer: TrustedPeer) -> Result<(), CryptoError>;
+    fn remove_peer(&self, node_id: &NodeId) -> Result<(), CryptoError>;
     fn contains(&self, fingerprint: &Fingerprint) -> Result<bool, CryptoError>;
     fn get_by_fingerprint(
         &self,
@@ -106,6 +92,7 @@ pub trait TrustStore: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deskmesh_protocol::PairingCode;
 
     fn test_identity(id: &str, name: &str, os: OsKind, fp: &str) -> PeerIdentity {
         PeerIdentity {
@@ -133,7 +120,8 @@ mod tests {
         let node_id = NodeId::new("node-win-01");
 
         let first = NodeCertificate::load_or_generate(dir.path(), &node_id).expect("generate cert");
-        let reloaded = NodeCertificate::load_or_generate(dir.path(), &node_id).expect("reload cert");
+        let reloaded =
+            NodeCertificate::load_or_generate(dir.path(), &node_id).expect("reload cert");
 
         assert_eq!(first.cert_der, reloaded.cert_der);
         assert_eq!(first.fingerprint, reloaded.fingerprint);
@@ -144,7 +132,7 @@ mod tests {
     fn file_trust_store_atomic_roundtrip() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("trusted_peers.json");
-        let mut store = FileTrustStore::load(&path).expect("load empty store");
+        let store = FileTrustStore::load(&path).expect("load empty store");
 
         let peer = TrustedPeer {
             node_id: NodeId::new("win-01"),
@@ -161,9 +149,8 @@ mod tests {
         let reloaded = FileTrustStore::load(&path).expect("reload store");
         assert_eq!(reloaded.list_peers().expect("list"), vec![peer.clone()]);
 
-        let mut reloaded_mut = reloaded;
-        reloaded_mut.remove_peer(&peer.node_id).expect("remove peer");
-        assert!(!reloaded_mut.contains(&peer.fingerprint).expect("not contains"));
+        reloaded.remove_peer(&peer.node_id).expect("remove peer");
+        assert!(!reloaded.contains(&peer.fingerprint).expect("not contains"));
     }
 
     #[test]
@@ -172,8 +159,8 @@ mod tests {
         let now = 1_700_000_000;
         let mut ticket = PairingTicket::new(code.clone(), now);
 
-        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, "11".repeat(32).as_str());
-        let node_id = test_identity("win-01", "win-test", OsKind::Windows, "22".repeat(32).as_str());
+        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, &"11".repeat(32));
+        let node_id = test_identity("win-01", "win-test", OsKind::Windows, &"22".repeat(32));
 
         let (mut controller, init) = ControllerPairer::start(&code, &controller_id);
         let (node, challenge) = NodePairer::respond(
@@ -203,18 +190,13 @@ mod tests {
         let now = 1_700_000_000;
         let mut ticket = PairingTicket::new(real_code, now);
 
-        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, "aa".repeat(32).as_str());
-        let node_id = test_identity("win-01", "win-test", OsKind::Windows, "bb".repeat(32).as_str());
+        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, &"aa".repeat(32));
+        let node_id = test_identity("win-01", "win-test", OsKind::Windows, &"bb".repeat(32));
 
         let (mut controller, init) = ControllerPairer::start(&wrong_code, &controller_id);
-        let (node, challenge) = NodePairer::respond(
-            &mut ticket,
-            &node_id,
-            init,
-            &controller_id.fingerprint,
-            now,
-        )
-        .expect("node respond");
+        let (node, challenge) =
+            NodePairer::respond(&mut ticket, &node_id, init, &controller_id.fingerprint, now)
+                .expect("node respond");
         assert_eq!(ticket.attempts_remaining, DEFAULT_MAX_PAIRING_ATTEMPTS - 1);
 
         let confirm = controller
@@ -229,20 +211,19 @@ mod tests {
         let now = 1_700_000_000;
         let mut ticket = PairingTicket::new(code.clone(), now);
 
-        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, "11".repeat(32).as_str());
-        let node_id = test_identity("linux-01", "linux-test", OsKind::Linux, "22".repeat(32).as_str());
+        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, &"11".repeat(32));
+        let node_id = test_identity("linux-01", "linux-test", OsKind::Linux, &"22".repeat(32));
         let attacker_fp = Fingerprint::new("99".repeat(32));
 
         let (mut controller, init) = ControllerPairer::start(&code, &controller_id);
-        let (node, challenge) = NodePairer::respond(
-            &mut ticket,
-            &node_id,
-            init,
-            &controller_id.fingerprint,
-            now,
-        )
-        .expect("node respond");
-        assert!(controller.handle_challenge(challenge, &attacker_fp).is_err());
+        let (node, challenge) =
+            NodePairer::respond(&mut ticket, &node_id, init, &controller_id.fingerprint, now)
+                .expect("node respond");
+        assert!(
+            controller
+                .handle_challenge(challenge, &attacker_fp)
+                .is_err()
+        );
         drop(node);
     }
 
@@ -252,8 +233,8 @@ mod tests {
         let now = 1_700_000_000;
         let mut ticket = PairingTicket::new(code.clone(), now);
 
-        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, "33".repeat(32).as_str());
-        let node_id = test_identity("linux-01", "linux-test", OsKind::Linux, "44".repeat(32).as_str());
+        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, &"33".repeat(32));
+        let node_id = test_identity("linux-01", "linux-test", OsKind::Linux, &"44".repeat(32));
         let (_, init) = ControllerPairer::start(&code, &controller_id);
 
         assert!(

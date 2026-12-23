@@ -1,20 +1,24 @@
+use async_trait::async_trait;
 use deskmesh_controller::{ControllerConfig, ControllerService};
 use deskmesh_gui::{
     GuiEngine, GuiError, NormalizedRect, ObserveMode, ScreenObservation, UiAction, UiElement,
 };
 use deskmesh_node::{NodeConfig, NodeService};
 use deskmesh_protocol::{
-    ControlResponse, IpcRequest, IpcResponse, NodeId, ObserveModeDto, PermissionLevel, UiActionDto,
+    ControlRequest, ControlResponse, IpcRequest, IpcResponse, NodeId, ObserveMode as Mode,
+    PermissionLevel,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio_util::sync::CancellationToken;
 
 struct FakeGui {
     clicks: AtomicUsize,
 }
 
+#[async_trait]
 impl GuiEngine for FakeGui {
-    fn observe(
+    async fn observe(
         &self,
         _mode: ObserveMode,
         _max_width: Option<u32>,
@@ -39,14 +43,14 @@ impl GuiEngine for FakeGui {
         })
     }
 
-    fn perform(&self, _action: UiAction) -> Result<(), GuiError> {
+    async fn perform(&self, _action: UiAction) -> Result<(), GuiError> {
         self.clicks.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 }
 
 #[tokio::test]
-async fn quic_gui_observe_action_and_kill_switch_suspension() {
+async fn quic_gui_observe_action_permission_and_kill_switch_suspension() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fake_gui = Arc::new(FakeGui {
         clicks: AtomicUsize::new(0),
@@ -59,6 +63,7 @@ async fn quic_gui_observe_action_and_kill_switch_suspension() {
                 display_name: "gui-node".to_string(),
                 permission: PermissionLevel::TestMode,
                 listen_port: 0,
+                ipc_path: dir.path().join("n.sock").to_string_lossy().into_owned(),
                 enable_mdns: false,
                 data_dir: dir.path().join("node"),
             },
@@ -68,9 +73,11 @@ async fn quic_gui_observe_action_and_kill_switch_suspension() {
     );
     let code = node.open_pairing_code();
     let addr = format!("127.0.0.1:{}", node.local_addr().port());
+    let cancel = CancellationToken::new();
+    let node_cancel = cancel.clone();
     let task = {
         let n = node.clone();
-        tokio::spawn(async move { n.run().await })
+        tokio::spawn(async move { n.run(node_cancel).await })
     };
 
     let controller = ControllerService::start(ControllerConfig {
@@ -82,14 +89,19 @@ async fn quic_gui_observe_action_and_kill_switch_suspension() {
     })
     .expect("start controller");
 
-    controller.pair_node(&addr, code.as_str()).await.expect("pair");
+    controller
+        .pair_node(&addr, code.as_str())
+        .await
+        .expect("pair");
 
     // 1. Screen observe succeeds.
     match controller
-        .handle_ipc(IpcRequest::ScreenObserve {
+        .handle_ipc(IpcRequest::ForwardControl {
             node: "gui-node".to_string(),
-            mode: ObserveModeDto::TreeAndImage,
-            max_width: Some(1024),
+            request: ControlRequest::ScreenObserve {
+                mode: Mode::TreeAndImage,
+                max_width: Some(1024),
+            },
         })
         .await
     {
@@ -105,12 +117,14 @@ async fn quic_gui_observe_action_and_kill_switch_suspension() {
 
     // 2. UI action succeeds.
     match controller
-        .handle_ipc(IpcRequest::UiAction {
+        .handle_ipc(IpcRequest::ForwardControl {
             node: "gui-node".to_string(),
-            action: UiActionDto::Click {
-                element_id: Some(1),
-                x: None,
-                y: None,
+            request: ControlRequest::UiAction {
+                action: UiAction::Click {
+                    element_id: Some(1),
+                    x: None,
+                    y: None,
+                },
             },
         })
         .await
@@ -121,15 +135,40 @@ async fn quic_gui_observe_action_and_kill_switch_suspension() {
         other => panic!("unexpected ui_action response: {other:?}"),
     }
 
-    // 3. Kill switch immediately suspends GUI actions.
+    // 3. Local permission change to ReadOnly immediately blocks UI actions everywhere.
+    node.set_permission(PermissionLevel::ReadOnly);
+    match controller
+        .handle_ipc(IpcRequest::ForwardControl {
+            node: "gui-node".to_string(),
+            request: ControlRequest::UiAction {
+                action: UiAction::Click {
+                    element_id: Some(1),
+                    x: None,
+                    y: None,
+                },
+            },
+        })
+        .await
+    {
+        IpcResponse::Control {
+            response: ControlResponse::Error { message, .. },
+        } => assert!(message.contains("ReadOnly")),
+        other => panic!("expected ReadOnly rejection, got: {other:?}"),
+    }
+    assert_eq!(fake_gui.clicks.load(Ordering::SeqCst), 1);
+
+    // 4. Kill switch immediately suspends GUI actions.
+    node.set_permission(PermissionLevel::TestMode);
     node.kill_switch().trigger();
     match controller
-        .handle_ipc(IpcRequest::UiAction {
+        .handle_ipc(IpcRequest::ForwardControl {
             node: "gui-node".to_string(),
-            action: UiActionDto::Click {
-                element_id: Some(1),
-                x: None,
-                y: None,
+            request: ControlRequest::UiAction {
+                action: UiAction::Click {
+                    element_id: Some(1),
+                    x: None,
+                    y: None,
+                },
             },
         })
         .await
@@ -142,5 +181,6 @@ async fn quic_gui_observe_action_and_kill_switch_suspension() {
     assert_eq!(fake_gui.clicks.load(Ordering::SeqCst), 1);
 
     node.shutdown();
+    cancel.cancel();
     let _ = task.await;
 }

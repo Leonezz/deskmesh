@@ -1,12 +1,14 @@
 use crate::{GuiEngine, GuiError, ObserveMode, ScreenObservation, UiAction};
+use async_trait::async_trait;
 use deskmesh_protocol::PermissionLevel;
+use parking_lot::RwLock;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 /// Safety decorator enforcing `KillSwitch` suspension and `PermissionLevel` before GUI calls.
 pub struct GuardedGuiEngine {
     inner: Arc<dyn GuiEngine>,
-    permission: Mutex<PermissionLevel>,
+    permission: Arc<RwLock<PermissionLevel>>,
     kill_switch: Arc<AtomicBool>,
 }
 
@@ -16,29 +18,33 @@ impl GuardedGuiEngine {
         permission: PermissionLevel,
         kill_switch: Arc<AtomicBool>,
     ) -> Self {
+        Self::with_shared_permission(inner, Arc::new(RwLock::new(permission)), kill_switch)
+    }
+
+    pub fn with_shared_permission(
+        inner: Arc<dyn GuiEngine>,
+        permission: Arc<RwLock<PermissionLevel>>,
+        kill_switch: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             inner,
-            permission: Mutex::new(permission),
+            permission,
             kill_switch,
         }
     }
 
     pub fn set_permission(&self, level: PermissionLevel) {
-        if let Ok(mut guard) = self.permission.lock() {
-            *guard = level;
-        }
+        *self.permission.write() = level;
     }
 
     fn current_permission(&self) -> PermissionLevel {
-        self.permission
-            .lock()
-            .map(|g| *g)
-            .unwrap_or(PermissionLevel::ReadOnly)
+        *self.permission.read()
     }
 }
 
+#[async_trait]
 impl GuiEngine for GuardedGuiEngine {
-    fn observe(
+    async fn observe(
         &self,
         mode: ObserveMode,
         max_width: Option<u32>,
@@ -46,10 +52,10 @@ impl GuiEngine for GuardedGuiEngine {
         if self.kill_switch.load(Ordering::SeqCst) {
             return Err(GuiError::SuspendedByKillSwitch);
         }
-        self.inner.observe(mode, max_width)
+        self.inner.observe(mode, max_width).await
     }
 
-    fn perform(&self, action: UiAction) -> Result<(), GuiError> {
+    async fn perform(&self, action: UiAction) -> Result<(), GuiError> {
         if self.kill_switch.load(Ordering::SeqCst) {
             return Err(GuiError::SuspendedByKillSwitch);
         }
@@ -58,6 +64,6 @@ impl GuiEngine for GuardedGuiEngine {
                 "permission denied: ReadOnly node cannot perform UI actions".to_string(),
             ));
         }
-        self.inner.perform(action)
+        self.inner.perform(action).await
     }
 }

@@ -6,7 +6,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 deskmesh-protocol.workspace = true
+parking_lot.workspace = true
 portable-pty.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+tokio.workspace = true

@@ -1,11 +1,50 @@
+use async_trait::async_trait;
 use deskmesh_crypto::{
     InMemoryTrustStore, NodeCertificate, PairingTicket, PeerIdentity, TrustStore,
     generate_pairing_code, unix_now_secs,
 };
-use deskmesh_protocol::{Arch, NodeId, NodeInfo, NodeStatus, OsKind, PairingCode, PermissionLevel};
-use deskmesh_transport::{QuicControllerClient, QuicNodeServer};
+use deskmesh_protocol::{
+    Arch, ControlRequest, ControlResponse, NodeId, NodeInfo, NodeStatus, OsKind, PairingCode,
+    PermissionLevel,
+};
+use deskmesh_transport::{NodeRequestHandler, QuicClient, QuicNodeServer, TransportConfig};
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+struct TestHandler {
+    info: NodeInfo,
+    gate: Option<(Arc<Notify>, Arc<Notify>)>,
+}
+
+#[async_trait]
+impl NodeRequestHandler for TestHandler {
+    async fn handle_control(&self, req: ControlRequest) -> ControlResponse {
+        match req {
+            ControlRequest::Ping => ControlResponse::Pong,
+            ControlRequest::GetNodeInfo => ControlResponse::NodeInfo {
+                info: self.info.clone(),
+            },
+            ControlRequest::TriggerKillSwitch => ControlResponse::Ack,
+            ControlRequest::ExecCommand { .. } => {
+                if let Some((entered, release)) = &self.gate {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                ControlResponse::CommandResult {
+                    exit_code: 0,
+                    stdout: "ok".to_string(),
+                    stderr: String::new(),
+                    truncated: false,
+                }
+            }
+            _ => ControlResponse::Error {
+                code: "unsupported".to_string(),
+                message: "unsupported in test".to_string(),
+            },
+        }
+    }
+}
 
 fn sample_node_info(id: &str, name: &str) -> NodeInfo {
     NodeInfo {
@@ -20,33 +59,53 @@ fn sample_node_info(id: &str, name: &str) -> NodeInfo {
     }
 }
 
+fn node_identity_from(info: &NodeInfo, cert: &NodeCertificate) -> PeerIdentity {
+    PeerIdentity {
+        node_id: info.id.clone(),
+        display_name: info.name.clone(),
+        fingerprint: cert.fingerprint.clone(),
+        os: info.os,
+        arch: info.arch,
+    }
+}
+
 fn spawn_node_server(
     node_cert: &NodeCertificate,
     node_info: NodeInfo,
-) -> (Arc<QuicNodeServer>, InMemoryTrustStore, tokio::task::JoinHandle<()>) {
-    let verifier_store = InMemoryTrustStore::new();
-    let writer_store: Arc<RwLock<Box<dyn TrustStore>>> =
-        Arc::new(RwLock::new(Box::new(verifier_store.clone())));
-
+    gate: Option<(Arc<Notify>, Arc<Notify>)>,
+) -> (
+    Arc<QuicNodeServer>,
+    Arc<InMemoryTrustStore>,
+    CancellationToken,
+    tokio::task::JoinHandle<()>,
+) {
+    let store = Arc::new(InMemoryTrustStore::new());
+    let cfg = TransportConfig {
+        bind_addr: "127.0.0.1:0".parse().expect("valid loopback addr"),
+        ..TransportConfig::default()
+    };
+    let handler = Arc::new(TestHandler {
+        info: node_info.clone(),
+        gate,
+    });
     let server = Arc::new(
         QuicNodeServer::bind(
-            "127.0.0.1:0".parse().expect("valid loopback addr"),
+            &cfg,
             node_cert,
-            node_info,
-            writer_store,
-            Arc::new(verifier_store.clone()),
+            node_identity_from(&node_info, node_cert),
+            store.clone(),
         )
-        .expect("bind QUIC node server"),
+        .expect("bind QUIC node server")
+        .with_handler(handler),
     );
+    let cancel = CancellationToken::new();
+    let srv_cancel = cancel.clone();
+    let srv = server.clone();
+    let task = tokio::spawn(async move {
+        srv.run(srv_cancel).await;
+    });
 
-    let server_task = {
-        let srv = server.clone();
-        tokio::spawn(async move {
-            srv.run().await;
-        })
-    };
-
-    (server, verifier_store, server_task)
+    (server, store, cancel, task)
 }
 
 #[tokio::test]
@@ -62,39 +121,121 @@ async fn pairing_then_pinned_mtls_ping_and_node_info() {
         arch: Arch::Arm64,
     };
 
-    let (server, node_store, task) = spawn_node_server(&node_cert, node_info.clone());
+    let (server, node_store, cancel, task) = spawn_node_server(&node_cert, node_info.clone(), None);
     let code = generate_pairing_code();
     server.set_pairing_ticket(PairingTicket::new(code.clone(), unix_now_secs()));
 
-    let mut ctrl_store = InMemoryTrustStore::new();
-    let paired_node = QuicControllerClient::pair_with_node(
-        server.local_addr(),
-        &code,
-        &ctrl_cert,
-        &ctrl_identity,
-        &mut ctrl_store,
-    )
-    .await
-    .expect("SPAKE2 pairing should succeed");
+    let client = QuicClient::with_defaults(ctrl_cert).expect("quic client");
+    let ctrl_store = Arc::new(InMemoryTrustStore::new());
+    let paired_node = client
+        .pair_with_node(
+            server.local_addr(),
+            &code,
+            &ctrl_identity,
+            ctrl_store.as_ref(),
+        )
+        .await
+        .expect("SPAKE2 pairing should succeed");
 
     assert_eq!(paired_node.fingerprint, node_cert.fingerprint);
-    assert!(ctrl_store.contains(&node_cert.fingerprint).expect("ctrl store"));
-    assert!(node_store.contains(&ctrl_cert.fingerprint).expect("node store"));
+    assert!(
+        ctrl_store
+            .contains(&node_cert.fingerprint)
+            .expect("ctrl store")
+    );
+    assert!(
+        node_store
+            .contains(&ctrl_identity.fingerprint)
+            .expect("node store")
+    );
 
-    let session = QuicControllerClient::connect_trusted(
-        server.local_addr(),
-        &ctrl_cert,
-        Arc::new(ctrl_store),
-    )
-    .await
-    .expect("pinned mTLS connect should succeed");
+    let session = client
+        .connect_trusted(server.local_addr(), ctrl_store)
+        .await
+        .expect("pinned mTLS connect should succeed");
 
+    assert!(session.is_open());
     session.ping().await.expect("ping -> pong");
     let info = session.get_node_info().await.expect("get_node_info");
     assert_eq!(info, node_info);
 
     session.close();
-    server.close();
+    cancel.cancel();
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn concurrent_streams_do_not_head_of_line_block_kill_switch() {
+    let node_cert = NodeCertificate::generate(&NodeId::new("linux-02")).expect("node cert");
+    let ctrl_cert = NodeCertificate::generate(&NodeId::new("mac-02")).expect("ctrl cert");
+    let node_info = sample_node_info("linux-02", "linux-concurrent");
+    let ctrl_identity = PeerIdentity {
+        node_id: NodeId::new("mac-02"),
+        display_name: "mac-dev".to_string(),
+        fingerprint: ctrl_cert.fingerprint.clone(),
+        os: OsKind::MacOs,
+        arch: Arch::Arm64,
+    };
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (server, _, cancel, task) = spawn_node_server(
+        &node_cert,
+        node_info,
+        Some((entered.clone(), release.clone())),
+    );
+    let code = generate_pairing_code();
+    server.set_pairing_ticket(PairingTicket::new(code.clone(), unix_now_secs()));
+
+    let client = QuicClient::with_defaults(ctrl_cert).expect("quic client");
+    let ctrl_store = Arc::new(InMemoryTrustStore::new());
+    client
+        .pair_with_node(
+            server.local_addr(),
+            &code,
+            &ctrl_identity,
+            ctrl_store.as_ref(),
+        )
+        .await
+        .expect("pair");
+    let session = client
+        .connect_trusted(server.local_addr(), ctrl_store)
+        .await
+        .expect("connect");
+
+    let exec_session = session.clone();
+    let exec_task = tokio::spawn(async move {
+        exec_session
+            .request(&ControlRequest::ExecCommand {
+                command: "sleep 10".to_string(),
+                cwd: None,
+                timeout_secs: None,
+                env: Default::default(),
+            })
+            .await
+    });
+
+    entered.notified().await;
+
+    // While ExecCommand is blocked on the same QUIC connection, Ping & TriggerKillSwitch must finish.
+    let ping_res = tokio::time::timeout(std::time::Duration::from_secs(2), session.ping()).await;
+    assert!(ping_res.is_ok(), "ping must not be blocked by slow stream");
+
+    let ks_res = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        session.request(&ControlRequest::TriggerKillSwitch),
+    )
+    .await;
+    assert!(matches!(ks_res, Ok(Ok(ControlResponse::Ack))));
+
+    release.notify_one();
+    assert!(matches!(
+        exec_task.await.expect("join"),
+        Ok(ControlResponse::CommandResult { exit_code: 0, .. })
+    ));
+
+    session.close();
+    cancel.cancel();
     let _ = task.await;
 }
 
@@ -111,36 +252,45 @@ async fn wrong_pairing_code_fails_and_blocks_mtls() {
         arch: Arch::Arm64,
     };
 
-    let (server, node_store, task) = spawn_node_server(&node_cert, node_info);
+    let (server, node_store, cancel, task) = spawn_node_server(&node_cert, node_info, None);
     server.set_pairing_ticket(PairingTicket::new(
         PairingCode::new("111222").expect("valid"),
         unix_now_secs(),
     ));
 
-    let mut ctrl_store = InMemoryTrustStore::new();
+    let client = QuicClient::with_defaults(ctrl_cert).expect("quic client");
+    let ctrl_store = Arc::new(InMemoryTrustStore::new());
     let wrong_code = PairingCode::new("999888").expect("valid");
-    let res = QuicControllerClient::pair_with_node(
-        server.local_addr(),
-        &wrong_code,
-        &ctrl_cert,
-        &ctrl_identity,
-        &mut ctrl_store,
-    )
-    .await;
+    let res = client
+        .pair_with_node(
+            server.local_addr(),
+            &wrong_code,
+            &ctrl_identity,
+            ctrl_store.as_ref(),
+        )
+        .await;
 
     assert!(res.is_err(), "pairing with wrong code must fail");
-    assert!(!ctrl_store.contains(&node_cert.fingerprint).expect("ctrl store"));
-    assert!(!node_store.contains(&ctrl_cert.fingerprint).expect("node store"));
+    assert!(
+        !ctrl_store
+            .contains(&node_cert.fingerprint)
+            .expect("ctrl store")
+    );
+    assert!(
+        !node_store
+            .contains(&ctrl_identity.fingerprint)
+            .expect("node store")
+    );
 
-    let mtls_res = QuicControllerClient::connect_trusted(
-        server.local_addr(),
-        &ctrl_cert,
-        Arc::new(ctrl_store),
-    )
-    .await;
-    assert!(mtls_res.is_err(), "unpaired controller must not connect over mTLS");
+    let mtls_res = client
+        .connect_trusted(server.local_addr(), ctrl_store)
+        .await;
+    assert!(
+        mtls_res.is_err(),
+        "unpaired controller must not connect over mTLS"
+    );
 
-    server.close();
+    cancel.cancel();
     let _ = task.await;
 }
 
@@ -150,18 +300,15 @@ async fn untrusted_peer_rejected_when_no_pairing_ticket() {
     let ctrl_cert = NodeCertificate::generate(&NodeId::new("rogue-01")).expect("rogue cert");
     let node_info = sample_node_info("win-02", "win-prod");
 
-    let (server, _node_store, task) = spawn_node_server(&node_cert, node_info);
-    // Intentionally NO active pairing ticket.
+    let (server, _node_store, cancel, task) = spawn_node_server(&node_cert, node_info, None);
 
-    let ctrl_store = InMemoryTrustStore::new();
-    let res = QuicControllerClient::connect_trusted(
-        server.local_addr(),
-        &ctrl_cert,
-        Arc::new(ctrl_store),
-    )
-    .await;
+    let client = QuicClient::with_defaults(ctrl_cert).expect("quic client");
+    let ctrl_store = Arc::new(InMemoryTrustStore::new());
+    let res = client
+        .connect_trusted(server.local_addr(), ctrl_store)
+        .await;
     assert!(res.is_err(), "untrusted peer must fail TLS handshake");
 
-    server.close();
+    cancel.cancel();
     let _ = task.await;
 }

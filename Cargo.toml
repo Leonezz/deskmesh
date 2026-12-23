@@ -25,9 +25,16 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 anyhow = "1"
+async-trait = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "io-std", "fs", "process", "signal"] }
+tokio-util = "0.7"
+parking_lot = "0.12"
+subtle = "2"
+time = { version = "0.3", features = ["formatting"] }
+directories = "6"
+url = "2"
 mdns-sd = "0.23.1"
 spake2 = "0.4.0"
 rcgen = "0.14.12"
@@ -38,15 +45,24 @@ sha2 = "0.11"
 hmac = "0.13"
 hex = "0.4"
 rand = "0.9"
-rmcp = { version = "3.17.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+rmcp = { version = "3.17.0", default-features = false, features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
 schemars = "1"
 portable-pty = "0.9.0"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-base64 = "0.22"
+base64 = "0.23"
 tempfile = "3"
 clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+flate2 = "1"
+tar = "0.4"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+self-replace = "1.5"
+arboard = { version = "3.7", default-features = false }
+enigo = "0.6"
+xcap = "0.11"
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "screenshot"] }
 gpui-kit = "1.1.0"
 gpui_platform = "0.3.0"
 

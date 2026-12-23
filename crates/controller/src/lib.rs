@@ -3,31 +3,30 @@ pub mod audit;
 pub use audit::{AuditEntry, AuditLog};
 
 use deskmesh_crypto::{FileTrustStore, NodeCertificate, PeerIdentity, TrustStore};
-use deskmesh_discovery::{DiscoveredPeer, DiscoveryBackend, DiscoveryEvent, ManualDiscovery, MdnsDiscovery};
+use deskmesh_discovery::{
+    DiscoveredPeer, DiscoveryBackend, DiscoveryEvent, ManualDiscovery, MdnsDiscovery,
+};
 use deskmesh_protocol::{
-    Arch, ControlRequest, ControlResponse, DiscoveredPeerDto, IpcRequest, IpcResponse, NodeId,
-    NodeInfo, NodeStatus, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel, UiActionDto,
+    Arch, ControlRequest, ControlResponse, DeskMeshPaths, IpcRequest, IpcResponse, NodeId,
+    NodeInfo, NodeStatus, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel, UiAction,
 };
 use deskmesh_transport::{
-    ControlSession, QuicControllerClient, default_controller_ipc_path, serve_ipc,
+    ControlSession, QuicClient, TransportError, default_controller_ipc_path, serve_ipc,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 /// Default data directory for Controller identity and `trusted_peers.json`.
 pub fn default_controller_data_dir() -> PathBuf {
-    let base = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."));
-    base.join(".deskmesh").join("controller")
+    DeskMeshPaths::controller_data_dir()
 }
 
 /// Runtime configuration for a DeskMesh Controller daemon.
@@ -126,13 +125,148 @@ impl NodeRegistry {
     }
 }
 
-/// Live Controller service managing discovery, pairing, trust store, sessions, and local IPC.
+/// Pre-extracted metadata for the unified IPC audit middleware.
+struct AuditContext {
+    action: &'static str,
+    node: Option<String>,
+    base_detail: String,
+}
+
+impl AuditContext {
+    fn from_request(req: &IpcRequest) -> Option<Self> {
+        match req {
+            IpcRequest::PairNode { addr, .. } => Some(Self {
+                action: "pair_node",
+                node: Some(addr.clone()),
+                base_detail: format!("addr={addr}"),
+            }),
+            IpcRequest::SetEmergencyStop { active } => Some(Self {
+                action: "set_emergency_stop",
+                node: None,
+                base_detail: if *active { "activated" } else { "cleared" }.to_string(),
+            }),
+            IpcRequest::PushFile {
+                node,
+                local_path,
+                remote_path,
+                ..
+            } => Some(Self {
+                action: "push_file",
+                node: Some(node.clone()),
+                base_detail: format!("{local_path} -> {remote_path}"),
+            }),
+            IpcRequest::PullFile {
+                node,
+                remote_path,
+                local_path,
+                ..
+            } => Some(Self {
+                action: "pull_file",
+                node: Some(node.clone()),
+                base_detail: format!("{remote_path} -> {local_path}"),
+            }),
+            IpcRequest::ForwardControl { node, request } => match request {
+                ControlRequest::ExecCommand { command, .. } => Some(Self {
+                    action: "exec_command",
+                    node: Some(node.clone()),
+                    base_detail: truncate_summary(command, 120),
+                }),
+                ControlRequest::ProcessStart { command, .. } => Some(Self {
+                    action: "process_start",
+                    node: Some(node.clone()),
+                    base_detail: truncate_summary(command, 120),
+                }),
+                ControlRequest::ProcessKill { process_id, force } => Some(Self {
+                    action: "process_kill",
+                    node: Some(node.clone()),
+                    base_detail: format!("pid={process_id} force={force}"),
+                }),
+                ControlRequest::ScreenObserve { mode, max_width } => Some(Self {
+                    action: "screen_observe",
+                    node: Some(node.clone()),
+                    base_detail: format!("mode={mode:?} max_width={max_width:?}"),
+                }),
+                ControlRequest::UiAction { action } => Some(Self {
+                    action: "ui_action",
+                    node: Some(node.clone()),
+                    base_detail: summarize_ui_action(action),
+                }),
+                ControlRequest::RollbackSnapshot {
+                    provider,
+                    target,
+                    snapshot,
+                } => Some(Self {
+                    action: "rollback_snapshot",
+                    node: Some(node.clone()),
+                    base_detail: format!("{provider}:{target}@{snapshot}"),
+                }),
+                ControlRequest::Ping
+                | ControlRequest::GetNodeInfo
+                | ControlRequest::TriggerKillSwitch
+                | ControlRequest::ResetKillSwitch
+                | ControlRequest::ProcessPoll { .. } => None,
+            },
+            IpcRequest::GetControllerStatus
+            | IpcRequest::ListNodes
+            | IpcRequest::ListDiscovered
+            | IpcRequest::AddManualPeer { .. } => None,
+        }
+    }
+
+    fn finalize(self, resp: &IpcResponse) -> (String, Option<String>, bool, String) {
+        let ok = ipc_response_ok(resp);
+        let (node, detail) = match resp {
+            IpcResponse::Paired { node } => (
+                Some(node.name.clone()),
+                format!(
+                    "paired {} @ {}",
+                    node.id,
+                    node.address.as_deref().unwrap_or("-")
+                ),
+            ),
+            IpcResponse::FileTransferred { result } => (
+                self.node,
+                format!("{} ({} bytes)", self.base_detail, result.bytes_transferred),
+            ),
+            IpcResponse::Control {
+                response: ControlResponse::CommandResult { exit_code, .. },
+            } => (
+                self.node,
+                format!("{} (exit {exit_code})", self.base_detail),
+            ),
+            IpcResponse::Control {
+                response: ControlResponse::ProcessStarted { process_id, .. },
+            } => (
+                self.node,
+                format!("{} (pid={process_id})", self.base_detail),
+            ),
+            IpcResponse::Control {
+                response: ControlResponse::Observation { observation },
+            } => (
+                self.node,
+                format!(
+                    "{} {}x{}",
+                    self.base_detail, observation.width, observation.height
+                ),
+            ),
+            _ if ok => (self.node, self.base_detail),
+            _ => (
+                self.node,
+                format!("{} ({})", self.base_detail, ipc_error_summary(resp)),
+            ),
+        };
+        (self.action.to_string(), node, ok, detail)
+    }
+}
+
+/// Live Controller service managing discovery, pairing, single trust store, pooled QUIC client,
+/// audit middleware, and local IPC.
 pub struct ControllerService {
     config: ControllerConfig,
     cert: NodeCertificate,
     identity: PeerIdentity,
-    trust_store: Arc<RwLock<FileTrustStore>>,
-    verifier_store: Arc<dyn TrustStore>,
+    trust_store: Arc<FileTrustStore>,
+    quic_client: QuicClient,
     registry: Arc<RwLock<NodeRegistry>>,
     sessions: Arc<RwLock<BTreeMap<String, ControlSession>>>,
     mdns: Option<Arc<MdnsDiscovery>>,
@@ -144,8 +278,12 @@ impl ControllerService {
     pub fn start(config: ControllerConfig) -> Result<Self, ControllerError> {
         let cert = NodeCertificate::load_or_generate(&config.data_dir, &config.controller_id)
             .map_err(|err| ControllerError::Crypto(err.to_string()))?;
-        let trust_store = FileTrustStore::load(config.data_dir.join("trusted_peers.json"))
-            .map_err(|err| ControllerError::Crypto(err.to_string()))?;
+        let trust_store = Arc::new(
+            FileTrustStore::load(config.data_dir.join("trusted_peers.json"))
+                .map_err(|err| ControllerError::Crypto(err.to_string()))?,
+        );
+        let quic_client = QuicClient::with_defaults(cert.clone())
+            .map_err(|err| ControllerError::Transport(err.to_string()))?;
 
         let identity = PeerIdentity {
             node_id: config.controller_id.clone(),
@@ -184,15 +322,14 @@ impl ControllerService {
             None
         };
 
-        let verifier_store: Arc<dyn TrustStore> = Arc::new(trust_store.clone());
         let audit = AuditLog::new(config.data_dir.join("audit_log.jsonl"));
 
         Ok(Self {
             config,
             cert,
             identity,
-            trust_store: Arc::new(RwLock::new(trust_store)),
-            verifier_store,
+            trust_store,
+            quic_client,
             registry: Arc::new(RwLock::new(registry)),
             sessions: Arc::new(RwLock::new(BTreeMap::new())),
             mdns,
@@ -220,10 +357,10 @@ impl ControllerService {
     /// Poll both mDNS and manual discovery queues into `NodeRegistry`.
     pub async fn poll_discovery(&self) {
         let mut events = Vec::new();
-        if let Some(mdns) = &self.mdns {
-            if let Ok(mut found) = mdns.poll_events() {
-                events.append(&mut found);
-            }
+        if let Some(mdns) = &self.mdns
+            && let Ok(mut found) = mdns.poll_events()
+        {
+            events.append(&mut found);
         }
         if let Ok(mut manual_events) = self.manual.poll_events() {
             events.append(&mut manual_events);
@@ -252,24 +389,22 @@ impl ControllerService {
     }
 
     /// Pair with a remote node over QUIC SPAKE2 and record it in `trusted_peers.json` + registry.
-    pub async fn pair_node(&self, addr_str: &str, code_str: &str) -> Result<NodeInfo, ControllerError> {
-        let addr: SocketAddr = addr_str
-            .parse()
-            .map_err(|err| ControllerError::InvalidArg(format!("invalid addr '{addr_str}': {err}")))?;
+    pub async fn pair_node(
+        &self,
+        addr_str: &str,
+        code_str: &str,
+    ) -> Result<NodeInfo, ControllerError> {
+        let addr: SocketAddr = addr_str.parse().map_err(|err| {
+            ControllerError::InvalidArg(format!("invalid addr '{addr_str}': {err}"))
+        })?;
         let code = PairingCode::new(code_str)
             .map_err(|err| ControllerError::InvalidArg(err.to_string()))?;
 
-        let mut store = self.trust_store.write().await;
-        let paired = QuicControllerClient::pair_with_node(
-            addr,
-            &code,
-            &self.cert,
-            &self.identity,
-            &mut *store,
-        )
-        .await
-        .map_err(|err| ControllerError::Transport(err.to_string()))?;
-        drop(store);
+        let paired = self
+            .quic_client
+            .pair_with_node(addr, &code, &self.identity, self.trust_store.as_ref())
+            .await
+            .map_err(|err| ControllerError::Transport(err.to_string()))?;
 
         let info = NodeInfo {
             id: paired.node_id,
@@ -287,7 +422,8 @@ impl ControllerService {
         Ok(info)
     }
 
-    /// Get an active pinned-mTLS `ControlSession` for `node`, reconnecting if necessary.
+    /// Return a live pinned-mTLS `ControlSession` for `node`, reusing open connections without an
+    /// extra ping RTT.
     pub async fn ensure_session(&self, node: &str) -> Result<ControlSession, ControllerError> {
         let node_info = self
             .registry
@@ -296,28 +432,34 @@ impl ControllerService {
             .get_paired(node)
             .ok_or_else(|| ControllerError::NodeNotFound(node.to_string()))?;
 
-        if let Some(session) = self.sessions.read().await.get(node_info.id.as_str()).cloned() {
-            if session.ping().await.is_ok() {
-                return Ok(session);
-            }
+        if let Some(session) = self
+            .sessions
+            .read()
+            .await
+            .get(node_info.id.as_str())
+            .cloned()
+            && session.is_open()
+        {
+            return Ok(session);
         }
 
         let addr_str = node_info.address.ok_or_else(|| {
             ControllerError::NodeNotFound(format!("node '{}' has no known address", node_info.name))
         })?;
-        let addr: SocketAddr = addr_str
-            .parse()
-            .map_err(|err| ControllerError::InvalidArg(format!("invalid node addr '{addr_str}': {err}")))?;
+        let addr: SocketAddr = addr_str.parse().map_err(|err| {
+            ControllerError::InvalidArg(format!("invalid node addr '{addr_str}': {err}"))
+        })?;
 
-        let session = QuicControllerClient::connect_with_reconnect(
-            addr,
-            &self.cert,
-            self.verifier_store.clone(),
-            3,
-            Duration::from_millis(150),
-        )
-        .await
-        .map_err(|err| ControllerError::Transport(err.to_string()))?;
+        let session = self
+            .quic_client
+            .connect_with_reconnect(
+                addr,
+                self.trust_store.clone(),
+                3,
+                Duration::from_millis(150),
+            )
+            .await
+            .map_err(|err| ControllerError::Transport(err.to_string()))?;
 
         self.sessions
             .write()
@@ -326,8 +468,30 @@ impl ControllerService {
         Ok(session)
     }
 
-    /// Handle a single `IpcRequest` from CLI, MCP, or GPUI.
+    async fn evict_session(&self, node: &str) {
+        let id = self
+            .registry
+            .read()
+            .await
+            .get_paired(node)
+            .map(|n| n.id.as_str().to_string());
+        if let Some(id) = id {
+            self.sessions.write().await.remove(&id);
+        }
+    }
+
+    /// Handle a single `IpcRequest` wrapped with the unified audit-logging middleware.
     pub async fn handle_ipc(&self, req: IpcRequest) -> IpcResponse {
+        let audit_ctx = AuditContext::from_request(&req);
+        let resp = self.dispatch_ipc(req).await;
+        if let Some(ctx) = audit_ctx {
+            let (action, node, ok, detail) = ctx.finalize(&resp);
+            self.audit.record_async(action, node, ok, detail).await;
+        }
+        resp
+    }
+
+    async fn dispatch_ipc(&self, req: IpcRequest) -> IpcResponse {
         match req {
             IpcRequest::GetControllerStatus => {
                 let reg = self.registry.read().await;
@@ -344,73 +508,25 @@ impl ControllerService {
             IpcRequest::ListNodes => IpcResponse::Nodes {
                 nodes: self.registry.read().await.list_paired(),
             },
-            IpcRequest::ListDiscovered => {
-                let peers = self
-                    .registry
-                    .read()
-                    .await
-                    .list_discovered()
-                    .into_iter()
-                    .map(|p| DiscoveredPeerDto {
-                        id: p.id,
-                        name: p.name,
-                        os: p.os,
-                        arch: p.arch,
-                        short_fingerprint: p.short_fingerprint,
-                        protocol_version: p.protocol_version,
-                        addr: p.addr.to_string(),
-                    })
-                    .collect();
-                IpcResponse::Discovered { peers }
-            }
-            IpcRequest::AddManualPeer { peer } => match peer.addr.parse::<SocketAddr>() {
-                Ok(addr) => {
-                    let discovered = DiscoveredPeer {
-                        id: peer.id,
-                        name: peer.name,
-                        os: peer.os,
-                        arch: peer.arch,
-                        short_fingerprint: peer.short_fingerprint,
-                        protocol_version: peer.protocol_version,
-                        addr,
+            IpcRequest::ListDiscovered => IpcResponse::Discovered {
+                peers: self.registry.read().await.list_discovered(),
+            },
+            IpcRequest::AddManualPeer { peer } => {
+                if let Err(err) = self.manual.add_peer(peer) {
+                    return IpcResponse::Error {
+                        code: "discovery_error".to_string(),
+                        message: err.to_string(),
                     };
-                    if let Err(err) = self.manual.add_peer(discovered) {
-                        return IpcResponse::Error {
-                            code: "discovery_error".to_string(),
-                            message: err.to_string(),
-                        };
-                    }
-                    self.poll_discovery().await;
-                    IpcResponse::Ack
                 }
+                self.poll_discovery().await;
+                IpcResponse::Ack
+            }
+            IpcRequest::PairNode { addr, code } => match self.pair_node(&addr, &code).await {
+                Ok(node) => IpcResponse::Paired { node },
                 Err(err) => IpcResponse::Error {
-                    code: "invalid_addr".to_string(),
+                    code: "pair_failed".to_string(),
                     message: err.to_string(),
                 },
-            },
-            IpcRequest::PairNode { addr, code } => match self.pair_node(&addr, &code).await {
-                Ok(node) => {
-                    self.audit.record(
-                        "pair_node",
-                        Some(node.name.clone()),
-                        true,
-                        format!("paired {} @ {addr}", node.id),
-                    );
-                    IpcResponse::Paired { node }
-                }
-                Err(err) => {
-                    let msg = err.to_string();
-                    self.audit.record(
-                        "pair_node",
-                        Some(addr),
-                        false,
-                        truncate_summary(&msg, 160),
-                    );
-                    IpcResponse::Error {
-                        code: "pair_failed".to_string(),
-                        message: msg,
-                    }
-                }
             },
             IpcRequest::SetEmergencyStop { active } => {
                 self.registry.write().await.set_emergency_stop(active);
@@ -424,322 +540,141 @@ impl ControllerService {
                 for session in sessions {
                     let _ = session.request(&rpc).await;
                 }
-                self.audit.record(
-                    "set_emergency_stop",
-                    None,
-                    true,
-                    if active { "activated" } else { "cleared" },
-                );
                 IpcResponse::Ack
             }
-            IpcRequest::ExecCommand {
-                node,
-                command,
-                cwd,
-                timeout_secs,
-                env,
-            } => {
-                let cmd_summary = truncate_summary(&command, 120);
-                let resp = self
-                    .forward_control(
-                        &node,
-                        ControlRequest::ExecCommand {
-                            command,
-                            cwd,
-                            timeout_secs,
-                            env,
-                        },
-                    )
-                    .await;
-                let ok = ipc_response_ok(&resp);
-                let detail = match &resp {
-                    IpcResponse::Control {
-                        response: ControlResponse::CommandResult { exit_code, .. },
-                    } => format!("{cmd_summary} (exit {exit_code})"),
-                    _ => format!("{cmd_summary} ({})", ipc_error_summary(&resp)),
-                };
-                self.audit
-                    .record("exec_command", Some(node), ok, detail);
-                resp
-            }
-            IpcRequest::ProcessStart {
-                node,
-                command,
-                cwd,
-                env,
-            } => {
-                let cmd_summary = truncate_summary(&command, 120);
-                let resp = self
-                    .forward_control(&node, ControlRequest::ProcessStart { command, cwd, env })
-                    .await;
-                let ok = ipc_response_ok(&resp);
-                let detail = match &resp {
-                    IpcResponse::Control {
-                        response: ControlResponse::ProcessStarted { process_id, .. },
-                    } => format!("{cmd_summary} (pid={process_id})"),
-                    _ => format!("{cmd_summary} ({})", ipc_error_summary(&resp)),
-                };
-                self.audit
-                    .record("process_start", Some(node), ok, detail);
-                resp
-            }
-            IpcRequest::ProcessPoll {
-                node,
-                process_id,
-                since_offset,
-            } => {
-                self.forward_control(
-                    &node,
-                    ControlRequest::ProcessPoll {
-                        process_id,
-                        since_offset,
-                    },
-                )
-                .await
-            }
-            IpcRequest::ProcessKill {
-                node,
-                process_id,
-                force,
-            } => {
-                let resp = self
-                    .forward_control(
-                        &node,
-                        ControlRequest::ProcessKill {
-                            process_id: process_id.clone(),
-                            force,
-                        },
-                    )
-                    .await;
-                let ok = ipc_response_ok(&resp);
-                let detail = if ok {
-                    format!("pid={process_id} force={force}")
-                } else {
-                    format!("pid={process_id} force={force} ({})", ipc_error_summary(&resp))
-                };
-                self.audit
-                    .record("process_kill", Some(node), ok, detail);
-                resp
-            }
-            IpcRequest::ScreenObserve {
-                node,
-                mode,
-                max_width,
-            } => {
-                let resp = self
-                    .forward_control(&node, ControlRequest::ScreenObserve { mode, max_width })
-                    .await;
-                let ok = ipc_response_ok(&resp);
-                let detail = match &resp {
-                    IpcResponse::Control {
-                        response: ControlResponse::Observation { observation },
-                    } => format!(
-                        "mode={mode:?} max_width={max_width:?} {}x{}",
-                        observation.width, observation.height
-                    ),
-                    _ => format!(
-                        "mode={mode:?} max_width={max_width:?} ({})",
-                        ipc_error_summary(&resp)
-                    ),
-                };
-                self.audit
-                    .record("screen_observe", Some(node), ok, detail);
-                resp
-            }
-            IpcRequest::UiAction { node, action } => {
-                let action_summary = summarize_ui_action(&action);
-                let resp = self
-                    .forward_control(&node, ControlRequest::UiAction { action })
-                    .await;
-                let ok = ipc_response_ok(&resp);
-                let detail = if ok {
-                    action_summary
-                } else {
-                    format!("{action_summary} ({})", ipc_error_summary(&resp))
-                };
-                self.audit
-                    .record("ui_action", Some(node), ok, detail);
-                resp
-            }
-            IpcRequest::RollbackSnapshot {
-                node,
-                provider,
-                target,
-                snapshot,
-            } => {
-                let resp = self
-                    .forward_control(
-                        &node,
-                        ControlRequest::RollbackSnapshot {
-                            provider: provider.clone(),
-                            target: target.clone(),
-                            snapshot: snapshot.clone(),
-                        },
-                    )
-                    .await;
-                let ok = ipc_response_ok(&resp);
-                self.audit.record(
-                    "rollback_snapshot",
-                    Some(node),
-                    ok,
-                    format!("{provider}:{target}@{snapshot}"),
-                );
-                resp
+            IpcRequest::ForwardControl { node, request } => {
+                self.forward_control(&node, request).await
             }
             IpcRequest::PushFile {
                 node,
                 local_path,
                 remote_path,
                 overwrite,
-            } => match self.ensure_session(&node).await {
-                Ok(session) => {
-                    match session
-                        .push_file(std::path::Path::new(&local_path), &remote_path, overwrite)
-                        .await
-                    {
-                        Ok(result) => {
-                            self.audit.record(
-                                "push_file",
-                                Some(node),
-                                result.ok,
-                                format!(
-                                    "{local_path} -> {remote_path} ({} bytes)",
-                                    result.bytes_transferred
-                                ),
-                            );
-                            IpcResponse::FileTransferred { result }
-                        }
-                        Err(err) => {
-                            let msg = err.to_string();
-                            self.audit.record(
-                                "push_file",
-                                Some(node),
-                                false,
-                                format!(
-                                    "{local_path} -> {remote_path} ({})",
-                                    truncate_summary(&msg, 120)
-                                ),
-                            );
-                            IpcResponse::Error {
-                                code: "push_failed".to_string(),
-                                message: msg,
-                            }
-                        }
-                    }
-                }
-                Err(err) => {
-                    let msg = err.to_string();
-                    self.audit.record(
-                        "push_file",
-                        Some(node),
-                        false,
-                        format!(
-                            "{local_path} -> {remote_path} ({})",
-                            truncate_summary(&msg, 120)
-                        ),
-                    );
-                    IpcResponse::Error {
-                        code: "connect_failed".to_string(),
-                        message: msg,
-                    }
-                }
-            },
+            } => {
+                self.forward_transfer(&node, true, local_path, remote_path, overwrite)
+                    .await
+            }
             IpcRequest::PullFile {
                 node,
                 remote_path,
                 local_path,
                 overwrite,
-            } => match self.ensure_session(&node).await {
-                Ok(session) => {
-                    match session
-                        .pull_file(&remote_path, std::path::Path::new(&local_path), overwrite)
-                        .await
-                    {
-                        Ok(result) => {
-                            self.audit.record(
-                                "pull_file",
-                                Some(node),
-                                result.ok,
-                                format!(
-                                    "{remote_path} -> {local_path} ({} bytes)",
-                                    result.bytes_transferred
-                                ),
-                            );
-                            IpcResponse::FileTransferred { result }
-                        }
-                        Err(err) => {
-                            let msg = err.to_string();
-                            self.audit.record(
-                                "pull_file",
-                                Some(node),
-                                false,
-                                format!(
-                                    "{remote_path} -> {local_path} ({})",
-                                    truncate_summary(&msg, 120)
-                                ),
-                            );
-                            IpcResponse::Error {
-                                code: "pull_failed".to_string(),
-                                message: msg,
-                            }
-                        }
-                    }
-                }
-                Err(err) => {
-                    let msg = err.to_string();
-                    self.audit.record(
-                        "pull_file",
-                        Some(node),
-                        false,
-                        format!(
-                            "{remote_path} -> {local_path} ({})",
-                            truncate_summary(&msg, 120)
-                        ),
-                    );
-                    IpcResponse::Error {
-                        code: "connect_failed".to_string(),
-                        message: msg,
-                    }
-                }
-            },
+            } => {
+                self.forward_transfer(&node, false, local_path, remote_path, overwrite)
+                    .await
+            }
         }
     }
 
-    async fn forward_control(&self, node: &str, req: ControlRequest) -> IpcResponse {
-        match self.ensure_session(node).await {
-            Ok(session) => match session.request(&req).await {
-                Ok(response) => IpcResponse::Control { response },
-                Err(err) => IpcResponse::Error {
-                    code: "rpc_failed".to_string(),
+    async fn forward_transfer(
+        &self,
+        node: &str,
+        is_push: bool,
+        local_path: String,
+        remote_path: String,
+        overwrite: bool,
+    ) -> IpcResponse {
+        let session = match self.ensure_session(node).await {
+            Ok(s) => s,
+            Err(err) => {
+                return IpcResponse::Error {
+                    code: "connect_failed".to_string(),
                     message: err.to_string(),
-                },
-            },
+                };
+            }
+        };
+
+        let result = if is_push {
+            session
+                .push_file(Path::new(&local_path), &remote_path, overwrite)
+                .await
+        } else {
+            session
+                .pull_file(&remote_path, Path::new(&local_path), overwrite)
+                .await
+        };
+
+        match result {
+            Ok(result) => IpcResponse::FileTransferred { result },
             Err(err) => IpcResponse::Error {
-                code: "connect_failed".to_string(),
+                code: if is_push {
+                    "push_failed"
+                } else {
+                    "pull_failed"
+                }
+                .to_string(),
                 message: err.to_string(),
             },
         }
     }
 
-    /// Run background discovery polling + local IPC server indefinitely.
-    pub async fn run_ipc_server(self: Arc<Self>) -> Result<(), ControllerError> {
+    async fn forward_control(&self, node: &str, req: ControlRequest) -> IpcResponse {
+        let session = match self.ensure_session(node).await {
+            Ok(s) => s,
+            Err(err) => {
+                return IpcResponse::Error {
+                    code: "connect_failed".to_string(),
+                    message: err.to_string(),
+                };
+            }
+        };
+
+        match session.request(&req).await {
+            Ok(response) => IpcResponse::Control { response },
+            Err(TransportError::Disconnected(_)) => {
+                self.evict_session(node).await;
+                match self.ensure_session(node).await {
+                    Ok(reconnected) => match reconnected.request(&req).await {
+                        Ok(response) => IpcResponse::Control { response },
+                        Err(err) => IpcResponse::Error {
+                            code: "rpc_failed".to_string(),
+                            message: err.to_string(),
+                        },
+                    },
+                    Err(err) => IpcResponse::Error {
+                        code: "connect_failed".to_string(),
+                        message: err.to_string(),
+                    },
+                }
+            }
+            Err(err) => IpcResponse::Error {
+                code: "rpc_failed".to_string(),
+                message: err.to_string(),
+            },
+        }
+    }
+
+    /// Run background discovery polling + local IPC server until cancelled.
+    pub async fn run_ipc_server(
+        self: Arc<Self>,
+        cancel: CancellationToken,
+    ) -> Result<(), ControllerError> {
         let poller = self.clone();
-        tokio::spawn(async move {
+        let poll_cancel = cancel.clone();
+        let poll_task = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(1));
             loop {
-                ticker.tick().await;
-                poller.poll_discovery().await;
+                tokio::select! {
+                    _ = poll_cancel.cancelled() => break,
+                    _ = ticker.tick() => {
+                        poller.poll_discovery().await;
+                    }
+                }
             }
         });
 
         let ipc_path = self.config.ipc_path.clone();
         let handler_svc = self.clone();
-        serve_ipc(&ipc_path, move |req: IpcRequest| {
+        let res = serve_ipc(&ipc_path, cancel, move |req: IpcRequest| {
             let svc = handler_svc.clone();
             async move { svc.handle_ipc(req).await }
         })
         .await
-        .map_err(|err| ControllerError::Transport(err.to_string()))
+        .map_err(|err| ControllerError::Transport(err.to_string()));
+
+        let _ = poll_task.await;
+        self.quic_client.close();
+        res
     }
 }
 
@@ -776,20 +711,20 @@ fn truncate_summary(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn summarize_ui_action(action: &UiActionDto) -> String {
+fn summarize_ui_action(action: &UiAction) -> String {
     match action {
-        UiActionDto::Click { element_id, x, y } => {
+        UiAction::Click { element_id, x, y } => {
             format!("click(element={element_id:?}, x={x:?}, y={y:?})")
         }
-        UiActionDto::TypeText {
+        UiAction::TypeText {
             text,
             use_clipboard,
         } => format!(
             "type_text(len={}, clipboard={use_clipboard})",
             text.chars().count()
         ),
-        UiActionDto::Hotkey { keys } => format!("hotkey({})", keys.join("+")),
-        UiActionDto::Drag {
+        UiAction::Hotkey { keys } => format!("hotkey({})", keys.join("+")),
+        UiAction::Drag {
             from_x,
             from_y,
             to_x,
@@ -842,12 +777,14 @@ mod tests {
             .handle_ipc(IpcRequest::SetEmergencyStop { active: true })
             .await;
         let _ = svc
-            .handle_ipc(IpcRequest::ExecCommand {
+            .handle_ipc(IpcRequest::ForwardControl {
                 node: "missing-node".to_string(),
-                command: "echo hello".to_string(),
-                cwd: None,
-                timeout_secs: Some(5),
-                env: BTreeMap::new(),
+                request: ControlRequest::ExecCommand {
+                    command: "echo hello".to_string(),
+                    cwd: None,
+                    timeout_secs: Some(5),
+                    env: BTreeMap::new(),
+                },
             })
             .await;
         let _ = svc

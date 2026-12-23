@@ -1,10 +1,15 @@
 use anyhow::{Context, Result, bail};
+use deskmesh_transport::hash_file_sync;
+use flate2::read::GzDecoder;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::{Component, Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
+use tar::Archive;
+use tempfile::NamedTempFile;
+use zip::ZipArchive;
 
 /// Result summary returned after an atomic binary self-update.
 #[derive(Debug, Clone)]
@@ -15,24 +20,9 @@ pub struct UpdateReport {
     pub backup_path: Option<PathBuf>,
 }
 
-/// Compute lowercase hex SHA-256 digest and byte size of a file.
+/// Compute lowercase hex SHA-256 digest and byte size via `deskmesh_transport::hash_file_sync`.
 pub fn compute_file_sha256(path: &Path) -> Result<(u64, String)> {
-    let mut file =
-        File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        let n = file
-            .read(&mut buf)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        total += n as u64;
-    }
-    Ok((total, hex::encode(hasher.finalize())))
+    hash_file_sync(path).map_err(|err| anyhow::anyhow!(err))
 }
 
 /// Map `(os, arch)` to the release archive suffix emitted by `.github/workflows/release.yml`.
@@ -52,7 +42,93 @@ pub fn asset_name_for_platform(tag: &str, os: &str, arch: &str) -> Result<String
     Ok(format!("deskmesh-{tag}-{suffix}"))
 }
 
+fn is_safe_archive_path(path: &Path) -> bool {
+    path.components().all(|c| {
+        !matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    })
+}
+
+/// Safely extract `bin_name` from a `.tar.gz` archive using pure Rust (`flate2` + `tar`).
+pub fn extract_binary_from_tar_gz(
+    archive_path: &Path,
+    bin_name: &str,
+    dest_dir: &Path,
+) -> Result<PathBuf> {
+    fs::create_dir_all(dest_dir)?;
+    let file = File::open(archive_path)
+        .with_context(|| format!("failed to open archive {}", archive_path.display()))?;
+    let mut archive = Archive::new(GzDecoder::new(file));
+
+    for entry in archive.entries().context("failed to read tar entries")? {
+        let mut entry = entry.context("invalid tar entry")?;
+        let path = entry.path().context("invalid tar entry path")?.into_owned();
+        if !is_safe_archive_path(&path) {
+            bail!("unsafe path in tar archive: {}", path.display());
+        }
+        if path.file_name().and_then(|n| n.to_str()) == Some(bin_name) {
+            let dest = dest_dir.join(bin_name);
+            let mut out = File::create(&dest)?;
+            io::copy(&mut entry, &mut out)?;
+            return Ok(dest);
+        }
+    }
+
+    bail!(
+        "binary '{bin_name}' not found in {}",
+        archive_path.display()
+    )
+}
+
+/// Safely extract `bin_name` from a `.zip` archive using pure Rust (`zip`).
+pub fn extract_binary_from_zip(
+    archive_path: &Path,
+    bin_name: &str,
+    dest_dir: &Path,
+) -> Result<PathBuf> {
+    fs::create_dir_all(dest_dir)?;
+    let file = File::open(archive_path)
+        .with_context(|| format!("failed to open archive {}", archive_path.display()))?;
+    let mut archive = ZipArchive::new(file).context("failed to read zip archive")?;
+
+    for idx in 0..archive.len() {
+        let mut entry = archive.by_index(idx).context("invalid zip entry")?;
+        let Some(path) = entry.enclosed_name() else {
+            bail!(
+                "unsafe path in zip archive: {}",
+                entry.name().unwrap_or_default()
+            );
+        };
+        if path.file_name().and_then(|n| n.to_str()) == Some(bin_name) {
+            let dest = dest_dir.join(bin_name);
+            let mut out = File::create(&dest)?;
+            io::copy(&mut entry, &mut out)?;
+            return Ok(dest);
+        }
+    }
+
+    bail!(
+        "binary '{bin_name}' not found in {}",
+        archive_path.display()
+    )
+}
+
+fn is_current_executable(target_bin: &Path) -> bool {
+    let Ok(current) = std::env::current_exe() else {
+        return false;
+    };
+    match (fs::canonicalize(&current), fs::canonicalize(target_bin)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => current == target_bin,
+    }
+}
+
 /// Atomically replace `target_bin` with `new_bin`, verifying optional SHA-256 first.
+///
+/// Uses `self_replace` when replacing the currently executing binary so running-file locks
+/// (especially on Windows) are handled safely.
 pub fn apply_binary_update(
     new_bin: &Path,
     target_bin: &Path,
@@ -86,69 +162,53 @@ pub fn apply_binary_update(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("deskmesh");
-    let staged_path = parent.join(format!("{file_name}.new.{}", std::process::id()));
     let backup_path = parent.join(format!("{file_name}.bak"));
 
-    fs::copy(new_bin, &staged_path).with_context(|| {
-        format!(
-            "failed to stage {} -> {}",
-            new_bin.display(),
-            staged_path.display()
-        )
-    })?;
+    let mut staged = NamedTempFile::new_in(parent).context("failed to create staged temp file")?;
+    let mut src = File::open(new_bin)?;
+    io::copy(&mut src, &mut staged)
+        .with_context(|| format!("failed to stage {}", new_bin.display()))?;
+    staged.as_file().sync_all()?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&staged_path)?.permissions();
+        let mut perms = fs::metadata(staged.path())?.permissions();
         perms.set_mode(0o755);
-        fs::set_permissions(&staged_path, perms)?;
+        fs::set_permissions(staged.path(), perms)?;
     }
 
     let created_backup = if target_bin.exists() {
         if backup_path.exists() {
             let _ = fs::remove_file(&backup_path);
         }
-        // Copy backup on Unix so replacement works even if target is currently executing;
-        // on Windows rename the running executable aside first.
-        #[cfg(unix)]
-        {
-            fs::copy(target_bin, &backup_path).with_context(|| {
-                format!(
-                    "failed to back up {} -> {}",
-                    target_bin.display(),
-                    backup_path.display()
-                )
-            })?;
-        }
-        #[cfg(windows)]
-        {
-            fs::rename(target_bin, &backup_path).with_context(|| {
-                format!(
-                    "failed to move running binary {} -> {}",
-                    target_bin.display(),
-                    backup_path.display()
-                )
-            })?;
-        }
+        fs::copy(target_bin, &backup_path).with_context(|| {
+            format!(
+                "failed to back up {} -> {}",
+                target_bin.display(),
+                backup_path.display()
+            )
+        })?;
         Some(backup_path)
     } else {
         None
     };
 
-    if let Err(err) = fs::rename(&staged_path, target_bin) {
-        let _ = fs::remove_file(&staged_path);
-        #[cfg(windows)]
-        if let Some(ref bak) = created_backup {
-            let _ = fs::rename(bak, target_bin);
-        }
-        return Err(err).with_context(|| {
+    if is_current_executable(target_bin) {
+        self_replace::self_replace(staged.path()).with_context(|| {
             format!(
-                "failed to atomically replace {} with {}",
-                target_bin.display(),
-                staged_path.display()
+                "failed to self-replace running executable {}",
+                target_bin.display()
             )
-        });
+        })?;
+    } else {
+        staged.persist(target_bin).map_err(|err| {
+            anyhow::anyhow!(
+                "failed to atomically replace {}: {}",
+                target_bin.display(),
+                err.error
+            )
+        })?;
     }
 
     Ok(UpdateReport {
@@ -159,27 +219,30 @@ pub fn apply_binary_update(
     })
 }
 
-fn fetch_release_json(repo: &str, tag: Option<&str>) -> Result<Value> {
+fn http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent("deskmesh-updater")
+        .build()
+        .context("failed to build HTTP client")
+}
+
+async fn fetch_release_json(repo: &str, tag: Option<&str>) -> Result<Value> {
     let url = match tag {
         Some(t) => format!("https://api.github.com/repos/{repo}/releases/tags/{t}"),
         None => format!("https://api.github.com/repos/{repo}/releases/latest"),
     };
-    let output = Command::new("curl")
-        .args([
-            "-fsSL",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            "User-Agent: deskmesh-updater",
-            &url,
-        ])
-        .output()
-        .context("failed to execute curl to query GitHub Releases")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("GitHub Releases query failed ({url}): {}", stderr.trim());
-    }
-    serde_json::from_slice(&output.stdout).context("invalid JSON from GitHub Releases API")
+    let resp = http_client()?
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .with_context(|| format!("failed to query GitHub Releases ({url})"))?;
+    let resp = resp
+        .error_for_status()
+        .with_context(|| format!("GitHub Releases returned error for {url}"))?;
+    resp.json::<Value>()
+        .await
+        .context("invalid JSON from GitHub Releases API")
 }
 
 fn find_matching_asset_url(release: &Value, os: &str, arch: &str) -> Result<Option<String>> {
@@ -189,115 +252,90 @@ fn find_matching_asset_url(release: &Value, os: &str, arch: &str) -> Result<Opti
     };
     for asset in assets {
         let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        if name.starts_with("deskmesh-") && name.ends_with(suffix) {
-            if let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) {
-                return Ok(Some(url.to_string()));
-            }
+        if name.starts_with("deskmesh-")
+            && name.ends_with(suffix)
+            && let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str())
+        {
+            return Ok(Some(url.to_string()));
         }
     }
     Ok(None)
 }
 
 /// Query GitHub Releases for the latest release tag and matching asset download URL.
-pub fn check_github_latest(repo: &str) -> Result<(String, Option<String>)> {
-    let release = fetch_release_json(repo, None)?;
+pub async fn check_github_latest(repo: &str) -> Result<(String, Option<String>)> {
+    let release = fetch_release_json(repo, None).await?;
     let tag = release
         .get("tag_name")
         .and_then(|v| v.as_str())
         .context("release JSON missing tag_name")?
         .to_string();
-    let asset_url = find_matching_asset_url(&release, std::env::consts::OS, std::env::consts::ARCH)?;
+    let asset_url =
+        find_matching_asset_url(&release, std::env::consts::OS, std::env::consts::ARCH)?;
     Ok((tag, asset_url))
 }
 
-/// Download a release archive from GitHub Releases, extract `deskmesh`, and apply it atomically.
-pub fn update_from_github(
+/// Download a release archive from GitHub Releases over pure-Rust TLS, extract `deskmesh`, and
+/// apply it atomically.
+pub async fn update_from_github(
     repo: &str,
     tag: Option<&str>,
     target_bin: &Path,
 ) -> Result<(String, UpdateReport)> {
-    let release = fetch_release_json(repo, tag)?;
+    let release = fetch_release_json(repo, tag).await?;
     let release_tag = release
         .get("tag_name")
         .and_then(|v| v.as_str())
         .context("release JSON missing tag_name")?
         .to_string();
-    let asset_url = find_matching_asset_url(&release, std::env::consts::OS, std::env::consts::ARCH)?
-        .with_context(|| {
-            format!(
-                "release {release_tag} has no asset for {}/{}",
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            )
-        })?;
+    let asset_url =
+        find_matching_asset_url(&release, std::env::consts::OS, std::env::consts::ARCH)?
+            .with_context(|| {
+                format!(
+                    "release {release_tag} has no asset for {}/{}",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                )
+            })?;
 
-    let tmp_dir = std::env::temp_dir().join(format!("deskmesh-ota-{}", std::process::id()));
-    if tmp_dir.exists() {
-        let _ = fs::remove_dir_all(&tmp_dir);
-    }
-    fs::create_dir_all(&tmp_dir)?;
-
+    let tmp_dir = tempfile::tempdir().context("failed to create temp dir for OTA download")?;
     let archive_name = asset_url.rsplit('/').next().unwrap_or("release-archive");
-    let archive_path = tmp_dir.join(archive_name);
+    let archive_path = tmp_dir.path().join(archive_name);
 
-    let dl_status = Command::new("curl")
-        .args(["-fsSL", "-o"])
-        .arg(&archive_path)
-        .arg(&asset_url)
-        .status()
-        .context("failed to run curl to download release archive")?;
-    if !dl_status.success() {
-        let _ = fs::remove_dir_all(&tmp_dir);
-        bail!("failed to download release asset: {asset_url}");
-    }
+    let bytes = http_client()?
+        .get(&asset_url)
+        .send()
+        .await
+        .with_context(|| format!("failed to download release asset: {asset_url}"))?
+        .error_for_status()
+        .with_context(|| format!("release download returned error: {asset_url}"))?
+        .bytes()
+        .await
+        .context("failed to read release archive body")?;
+    tokio::fs::write(&archive_path, &bytes).await?;
 
-    let extract_dir = tmp_dir.join("extracted");
-    fs::create_dir_all(&extract_dir)?;
-
-    #[cfg(unix)]
-    {
-        let status = Command::new("tar")
-            .args(["-xzf"])
-            .arg(&archive_path)
-            .arg("-C")
-            .arg(&extract_dir)
-            .status()
-            .context("failed to run tar to extract release archive")?;
-        if !status.success() {
-            let _ = fs::remove_dir_all(&tmp_dir);
-            bail!("tar extraction failed for {}", archive_path.display());
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        let script = format!(
-            "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
-            archive_path.display(),
-            extract_dir.display()
-        );
-        let status = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .status()
-            .context("failed to run PowerShell Expand-Archive")?;
-        if !status.success() {
-            let _ = fs::remove_dir_all(&tmp_dir);
-            bail!(
-                "Expand-Archive failed for {}",
-                archive_path.display()
-            );
-        }
-    }
-
+    let extract_dir = tmp_dir.path().join("extracted");
     let bin_name = if cfg!(windows) {
         "deskmesh.exe"
     } else {
         "deskmesh"
     };
-    let extracted_bin = extract_dir.join(bin_name);
-    let report = apply_binary_update(&extracted_bin, target_bin, None);
-    let _ = fs::remove_dir_all(&tmp_dir);
-    Ok((release_tag, report?))
+    let archive_clone = archive_path.clone();
+    let target_clone = target_bin.to_path_buf();
+    let is_zip = archive_name.ends_with(".zip");
+
+    let report = tokio::task::spawn_blocking(move || {
+        let extracted_bin = if is_zip {
+            extract_binary_from_zip(&archive_clone, bin_name, &extract_dir)?
+        } else {
+            extract_binary_from_tar_gz(&archive_clone, bin_name, &extract_dir)?
+        };
+        apply_binary_update(&extracted_bin, &target_clone, None)
+    })
+    .await
+    .context("OTA extract/apply task join failed")??;
+
+    Ok((release_tag, report))
 }
 
 /// Restart the background DeskMesh node service on supported platforms.
@@ -335,7 +373,9 @@ pub fn restart_local_service() -> Result<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        println!("Service restart on Windows: restart the DeskMesh Node service or scheduled task manually.");
+        println!(
+            "Service restart on Windows: restart the DeskMesh Node service or scheduled task manually."
+        );
         Ok(())
     }
 }
@@ -343,6 +383,10 @@ pub fn restart_local_service() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
 
     #[test]
     fn asset_name_matches_release_workflow() {
@@ -362,6 +406,64 @@ mod tests {
     }
 
     #[test]
+    fn extract_tar_gz_and_zip_roundtrip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // Build tar.gz archive in pure Rust.
+        let tgz_path = dir.path().join("release.tar.gz");
+        {
+            let file = File::create(&tgz_path).unwrap();
+            let enc = GzEncoder::new(file, Compression::default());
+            let mut builder = tar::Builder::new(enc);
+            let data = b"tar-binary-payload";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "deskmesh", &data[..])
+                .unwrap();
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+        let extracted_tgz =
+            extract_binary_from_tar_gz(&tgz_path, "deskmesh", &dir.path().join("out-tgz"))
+                .expect("extract tar.gz");
+        assert_eq!(fs::read(extracted_tgz).unwrap(), b"tar-binary-payload");
+
+        // Build zip archive in pure Rust.
+        let zip_path = dir.path().join("release.zip");
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            writer
+                .start_file("deskmesh.exe", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"zip-binary-payload").unwrap();
+            writer.finish().unwrap();
+        }
+        let extracted_zip =
+            extract_binary_from_zip(&zip_path, "deskmesh.exe", &dir.path().join("out-zip"))
+                .expect("extract zip");
+        assert_eq!(fs::read(extracted_zip).unwrap(), b"zip-binary-payload");
+    }
+
+    #[test]
+    fn extract_zip_rejects_path_traversal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let zip_path = dir.path().join("evil.zip");
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            writer
+                .start_file("../deskmesh.exe", SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"evil").unwrap();
+            writer.finish().unwrap();
+        }
+        assert!(extract_binary_from_zip(&zip_path, "deskmesh.exe", dir.path()).is_err());
+    }
+
+    #[test]
     fn apply_binary_update_swaps_and_creates_backup() {
         let dir = tempfile::tempdir().expect("tempdir");
         let target = dir.path().join("deskmesh");
@@ -373,7 +475,10 @@ mod tests {
         let (_, sha) = compute_file_sha256(&candidate).expect("sha256");
         let report = apply_binary_update(&candidate, &target, Some(&sha)).expect("apply update");
 
-        assert_eq!(fs::read(&target).expect("read target"), b"new-binary-payload");
+        assert_eq!(
+            fs::read(&target).expect("read target"),
+            b"new-binary-payload"
+        );
         assert_eq!(report.bytes, b"new-binary-payload".len() as u64);
         assert_eq!(report.sha256, sha);
 

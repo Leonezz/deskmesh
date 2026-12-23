@@ -1,53 +1,81 @@
+use async_trait::async_trait;
 use deskmesh_crypto::{
-    InMemoryTrustStore, NodeCertificate, PairingTicket, PeerIdentity, TrustStore,
-    generate_pairing_code, unix_now_secs,
+    InMemoryTrustStore, NodeCertificate, PairingTicket, PeerIdentity, generate_pairing_code,
+    unix_now_secs,
 };
-use deskmesh_protocol::{Arch, NodeId, NodeInfo, NodeStatus, OsKind, PermissionLevel};
-use deskmesh_transport::{QuicControllerClient, QuicNodeServer, hash_file};
+use deskmesh_protocol::{
+    Arch, ControlRequest, ControlResponse, NodeId, OsKind, PermissionLevel, TransferDirection,
+};
+use deskmesh_transport::{
+    NodeRequestHandler, QuicClient, QuicNodeServer, TransportConfig, hash_file,
+};
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
 
-async fn setup_paired_session(permission: PermissionLevel) -> (
+struct PolicyTestHandler {
+    permission: PermissionLevel,
+}
+
+#[async_trait]
+impl NodeRequestHandler for PolicyTestHandler {
+    async fn handle_control(&self, req: ControlRequest) -> ControlResponse {
+        match req {
+            ControlRequest::Ping => ControlResponse::Pong,
+            _ => ControlResponse::Ack,
+        }
+    }
+
+    async fn authorize_file_transfer(
+        &self,
+        direction: TransferDirection,
+        _remote_path: &str,
+    ) -> Result<(), String> {
+        if direction == TransferDirection::Push && self.permission == PermissionLevel::ReadOnly {
+            return Err("permission denied: ReadOnly node cannot accept push_file".to_string());
+        }
+        Ok(())
+    }
+}
+
+async fn setup_paired_session(
+    permission: PermissionLevel,
+) -> (
     tempfile::TempDir,
-    Arc<QuicNodeServer>,
+    QuicClient,
     deskmesh_transport::ControlSession,
+    CancellationToken,
     tokio::task::JoinHandle<()>,
 ) {
     let dir = tempfile::tempdir().expect("tempdir");
     let node_cert = NodeCertificate::generate(&NodeId::new("node-tx")).expect("node cert");
     let ctrl_cert = NodeCertificate::generate(&NodeId::new("ctrl-tx")).expect("ctrl cert");
-    let info = NodeInfo {
-        id: NodeId::new("node-tx"),
-        name: "tx-node".to_string(),
+    let node_identity = PeerIdentity {
+        node_id: NodeId::new("node-tx"),
+        display_name: "tx-node".to_string(),
+        fingerprint: node_cert.fingerprint.clone(),
         os: OsKind::Linux,
         arch: Arch::X86_64,
-        status: NodeStatus::Online,
-        permission,
-        resolution: None,
-        address: None,
     };
 
-    let verifier = InMemoryTrustStore::new();
-    let writer: Arc<RwLock<Box<dyn TrustStore>>> =
-        Arc::new(RwLock::new(Box::new(verifier.clone())));
+    let store = Arc::new(InMemoryTrustStore::new());
+    let cfg = TransportConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        ..TransportConfig::default()
+    };
     let server = Arc::new(
-        QuicNodeServer::bind(
-            "127.0.0.1:0".parse().unwrap(),
-            &node_cert,
-            info,
-            writer,
-            Arc::new(verifier),
-        )
-        .expect("bind"),
+        QuicNodeServer::bind(&cfg, &node_cert, node_identity, store)
+            .expect("bind")
+            .with_handler(Arc::new(PolicyTestHandler { permission })),
     );
     let code = generate_pairing_code();
     server.set_pairing_ticket(PairingTicket::new(code.clone(), unix_now_secs()));
-    let task = {
-        let srv = server.clone();
-        tokio::spawn(async move { srv.run().await })
-    };
+    let cancel = CancellationToken::new();
+    let srv_cancel = cancel.clone();
+    let srv = server.clone();
+    let task = tokio::spawn(async move { srv.run(srv_cancel).await });
 
-    let mut ctrl_store = InMemoryTrustStore::new();
+    let client = QuicClient::with_defaults(ctrl_cert.clone()).expect("client");
+    let ctrl_store = Arc::new(InMemoryTrustStore::new());
     let identity = PeerIdentity {
         node_id: NodeId::new("ctrl-tx"),
         display_name: "ctrl".to_string(),
@@ -55,30 +83,23 @@ async fn setup_paired_session(permission: PermissionLevel) -> (
         os: OsKind::MacOs,
         arch: Arch::Arm64,
     };
-    QuicControllerClient::pair_with_node(
-        server.local_addr(),
-        &code,
-        &ctrl_cert,
-        &identity,
-        &mut ctrl_store,
-    )
-    .await
-    .expect("pair");
+    client
+        .pair_with_node(server.local_addr(), &code, &identity, ctrl_store.as_ref())
+        .await
+        .expect("pair");
 
-    let session = QuicControllerClient::connect_trusted(
-        server.local_addr(),
-        &ctrl_cert,
-        Arc::new(ctrl_store),
-    )
-    .await
-    .expect("connect");
+    let session = client
+        .connect_trusted(server.local_addr(), ctrl_store)
+        .await
+        .expect("connect");
 
-    (dir, server, session, task)
+    (dir, client, session, cancel, task)
 }
 
 #[tokio::test]
 async fn push_and_pull_2mib_binary_with_sha256_verification() {
-    let (dir, server, session, task) = setup_paired_session(PermissionLevel::TestMode).await;
+    let (dir, client, session, cancel, task) =
+        setup_paired_session(PermissionLevel::TestMode).await;
     let src = dir.path().join("installer.bin");
     let dst_remote = dir.path().join("remote").join("installer.bin");
     let pulled = dir.path().join("pulled.bin");
@@ -110,14 +131,28 @@ async fn push_and_pull_2mib_binary_with_sha256_verification() {
     assert_eq!(pull_ack.sha256_hex, expected_sha);
     assert_eq!(std::fs::read(&pulled).expect("read pulled"), payload);
 
+    // Pulling a missing file must return a structured error Ack instead of EOF.
+    let missing_ack = session
+        .pull_file(
+            dir.path().join("missing.bin").to_str().unwrap(),
+            &dir.path().join("out.bin"),
+            true,
+        )
+        .await
+        .expect("pull missing returns ack");
+    assert!(!missing_ack.ok);
+    assert!(missing_ack.error.is_some());
+
     session.close();
-    server.close();
+    client.close();
+    cancel.cancel();
     let _ = task.await;
 }
 
 #[tokio::test]
 async fn readonly_node_rejects_push_file() {
-    let (dir, server, session, task) = setup_paired_session(PermissionLevel::ReadOnly).await;
+    let (dir, client, session, cancel, task) =
+        setup_paired_session(PermissionLevel::ReadOnly).await;
     let src = dir.path().join("app.bin");
     let dst = dir.path().join("blocked.bin");
     std::fs::write(&src, b"installer-bytes").expect("write");
@@ -131,6 +166,7 @@ async fn readonly_node_rejects_push_file() {
     assert!(!dst.exists());
 
     session.close();
-    server.close();
+    client.close();
+    cancel.cancel();
     let _ = task.await;
 }

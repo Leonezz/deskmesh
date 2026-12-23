@@ -1,88 +1,30 @@
-use crate::{MAX_FRAME_BYTES, TransportError};
+use crate::{TransportError, read_frame, write_frame};
+use deskmesh_protocol::DeskMeshPaths;
 use serde::{Serialize, de::DeserializeOwned};
 use std::future::Future;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
 
-/// Expand a leading `~/` prefix in an IPC path to `$HOME` / `%USERPROFILE%`.
+/// Expand a leading `~/` prefix in an IPC path to the user's home directory.
 pub fn expand_ipc_path(raw: &str) -> String {
-    if let Some(rest) = raw.strip_prefix("~/") {
-        if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-            return PathBuf::from(home).join(rest).to_string_lossy().into_owned();
-        }
-    }
-    raw.to_string()
+    DeskMeshPaths::expand_tilde(raw)
 }
 
 /// Default local IPC endpoint for the Controller daemon.
 pub fn default_controller_ipc_path() -> String {
-    if cfg!(windows) {
-        r"\\.\pipe\deskmesh-controller".to_string()
-    } else {
-        expand_ipc_path("~/.deskmesh/controller.sock")
-    }
+    DeskMeshPaths::controller_ipc_path()
+}
+
+/// Default local IPC endpoint for the Node daemon.
+pub fn default_node_ipc_path() -> String {
+    DeskMeshPaths::node_ipc_path()
 }
 
 /// Default local IPC endpoint for the split-privilege Desktop Worker.
 pub fn default_worker_ipc_path() -> String {
-    if cfg!(windows) {
-        r"\\.\pipe\deskmesh-worker".to_string()
-    } else {
-        expand_ipc_path("~/.deskmesh/worker.sock")
-    }
-}
-
-async fn write_ipc_frame<W: AsyncWrite + Unpin, T: Serialize>(
-    writer: &mut W,
-    msg: &T,
-) -> Result<(), TransportError> {
-    let payload = serde_json::to_vec(msg)
-        .map_err(|err| TransportError::Codec(format!("serialize IPC frame: {err}")))?;
-    if payload.len() > MAX_FRAME_BYTES {
-        return Err(TransportError::Codec(format!(
-            "IPC frame size {} exceeds limit {}",
-            payload.len(),
-            MAX_FRAME_BYTES
-        )));
-    }
-    let len = (payload.len() as u32).to_be_bytes();
-    writer
-        .write_all(&len)
-        .await
-        .map_err(|err| TransportError::Stream(format!("write IPC length: {err}")))?;
-    writer
-        .write_all(&payload)
-        .await
-        .map_err(|err| TransportError::Stream(format!("write IPC payload: {err}")))?;
-    writer
-        .flush()
-        .await
-        .map_err(|err| TransportError::Stream(format!("flush IPC frame: {err}")))?;
-    Ok(())
-}
-
-async fn read_ipc_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(
-    reader: &mut R,
-) -> Result<T, TransportError> {
-    let mut len_buf = [0u8; 4];
-    reader
-        .read_exact(&mut len_buf)
-        .await
-        .map_err(|err| TransportError::Stream(format!("read IPC length: {err}")))?;
-    let len = u32::from_be_bytes(len_buf) as usize;
-    if len > MAX_FRAME_BYTES {
-        return Err(TransportError::Codec(format!(
-            "incoming IPC frame size {len} exceeds limit {MAX_FRAME_BYTES}"
-        )));
-    }
-    let mut payload = vec![0u8; len];
-    reader
-        .read_exact(&mut payload)
-        .await
-        .map_err(|err| TransportError::Stream(format!("read IPC payload: {err}")))?;
-    serde_json::from_slice(&payload)
-        .map_err(|err| TransportError::Codec(format!("deserialize IPC frame: {err}")))
+    DeskMeshPaths::worker_ipc_path()
 }
 
 /// Send a single request over local IPC and await one response.
@@ -96,14 +38,15 @@ where
     let mut stream = tokio::net::UnixStream::connect(&expanded)
         .await
         .map_err(|err| TransportError::Connect(format!("connect IPC {expanded}: {err}")))?;
-    write_ipc_frame(&mut stream, request).await?;
-    read_ipc_frame(&mut stream).await
+    write_frame(&mut stream, request).await?;
+    read_frame(&mut stream).await
 }
 
-/// Serve length-prefixed JSON request/response exchanges over a Unix Domain Socket.
+/// Serve length-prefixed JSON request/response exchanges over a Unix Domain Socket until cancelled.
 #[cfg(unix)]
 pub async fn serve_ipc<Req, Resp, F, Fut>(
     ipc_path: &str,
+    cancel: CancellationToken,
     handler: F,
 ) -> Result<(), TransportError>
 where
@@ -112,13 +55,19 @@ where
     F: Fn(Req) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Resp> + Send + 'static,
 {
+    use std::os::unix::fs::PermissionsExt;
+
     let expanded = expand_ipc_path(ipc_path);
     let path = PathBuf::from(&expanded);
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|err| {
-                TransportError::Bind(format!("create IPC dir {}: {err}", parent.display()))
-            })?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let created = !parent.exists();
+        std::fs::create_dir_all(parent).map_err(|err| {
+            TransportError::Bind(format!("create IPC dir {}: {err}", parent.display()))
+        })?;
+        if created {
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
     }
     if path.exists() {
@@ -127,22 +76,33 @@ where
 
     let listener = tokio::net::UnixListener::bind(&path)
         .map_err(|err| TransportError::Bind(format!("bind IPC {}: {err}", path.display())))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|err| {
+        TransportError::Bind(format!("chmod IPC socket {}: {err}", path.display()))
+    })?;
     let handler = Arc::new(handler);
 
     loop {
-        let (mut stream, _) = listener
-            .accept()
-            .await
-            .map_err(|err| TransportError::Stream(format!("accept IPC: {err}")))?;
-        let handler = handler.clone();
-        tokio::spawn(async move {
-            let Ok(req) = read_ipc_frame::<_, Req>(&mut stream).await else {
-                return;
-            };
-            let resp = handler(req).await;
-            let _ = write_ipc_frame(&mut stream, &resp).await;
-        });
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                break;
+            }
+            accepted = listener.accept() => {
+                let (mut stream, _) = accepted
+                    .map_err(|err| TransportError::Stream(format!("accept IPC: {err}")))?;
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    let Ok(req) = read_frame::<_, Req>(&mut stream).await else {
+                        return;
+                    };
+                    let resp = handler(req).await;
+                    let _ = write_frame(&mut stream, &resp).await;
+                });
+            }
+        }
     }
+
+    let _ = std::fs::remove_file(&path);
+    Ok(())
 }
 
 /// Send a single request over Windows Named Pipe local IPC and await one response.
@@ -154,17 +114,31 @@ where
 {
     use tokio::net::windows::named_pipe::ClientOptions;
 
-    let mut client = ClientOptions::new()
-        .open(ipc_path)
-        .map_err(|err| TransportError::Connect(format!("connect pipe {ipc_path}: {err}")))?;
-    write_ipc_frame(&mut client, request).await?;
-    read_ipc_frame(&mut client).await
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let mut attempt = 0;
+    let mut client = loop {
+        match ClientOptions::new().open(ipc_path) {
+            Ok(client) => break client,
+            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempt < 40 => {
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            Err(err) => {
+                return Err(TransportError::Connect(format!(
+                    "connect pipe {ipc_path}: {err}"
+                )));
+            }
+        }
+    };
+    write_frame(&mut client, request).await?;
+    read_frame(&mut client).await
 }
 
-/// Serve length-prefixed JSON request/response exchanges over a Windows Named Pipe.
+/// Serve length-prefixed JSON request/response exchanges over a Windows Named Pipe until cancelled.
 #[cfg(windows)]
 pub async fn serve_ipc<Req, Resp, F, Fut>(
     ipc_path: &str,
+    cancel: CancellationToken,
     handler: F,
 ) -> Result<(), TransportError>
 where
@@ -182,39 +156,48 @@ where
         .map_err(|err| TransportError::Bind(format!("create pipe {ipc_path}: {err}")))?;
 
     loop {
-        server
-            .connect()
-            .await
-            .map_err(|err| TransportError::Stream(format!("accept pipe: {err}")))?;
-        let mut connected = server;
-        server = ServerOptions::new()
-            .create(ipc_path)
-            .map_err(|err| TransportError::Bind(format!("recreate pipe {ipc_path}: {err}")))?;
-        let handler = handler.clone();
-        tokio::spawn(async move {
-            let Ok(req) = read_ipc_frame::<_, Req>(&mut connected).await else {
-                return;
-            };
-            let resp = handler(req).await;
-            let _ = write_ipc_frame(&mut connected, &resp).await;
-        });
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                break;
+            }
+            connected_res = server.connect() => {
+                connected_res
+                    .map_err(|err| TransportError::Stream(format!("accept pipe: {err}")))?;
+                let mut connected = server;
+                server = ServerOptions::new()
+                    .create(ipc_path)
+                    .map_err(|err| TransportError::Bind(format!("recreate pipe {ipc_path}: {err}")))?;
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    let Ok(req) = read_frame::<_, Req>(&mut connected).await else {
+                        return;
+                    };
+                    let resp = handler(req).await;
+                    let _ = write_frame(&mut connected, &resp).await;
+                });
+            }
+        }
     }
+    Ok(())
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use deskmesh_protocol::{IpcRequest, IpcResponse, NodeId, PROTOCOL_VERSION};
+    use std::os::unix::fs::PermissionsExt;
 
     #[tokio::test]
-    async fn unix_ipc_roundtrip() {
+    async fn unix_ipc_roundtrip_sets_0600_and_cleans_up_on_cancel() {
         let dir = tempfile::tempdir().expect("tempdir");
         let sock = dir.path().join("controller.sock");
         let sock_str = sock.to_string_lossy().into_owned();
+        let cancel = CancellationToken::new();
 
         let srv_path = sock_str.clone();
+        let srv_cancel = cancel.clone();
         let task = tokio::spawn(async move {
-            let _ = serve_ipc(&srv_path, |req: IpcRequest| async move {
+            serve_ipc(&srv_path, srv_cancel, |req: IpcRequest| async move {
                 match req {
                     IpcRequest::GetControllerStatus => IpcResponse::ControllerStatus {
                         protocol_version: PROTOCOL_VERSION.to_string(),
@@ -228,15 +211,22 @@ mod tests {
                     _ => IpcResponse::Ack,
                 }
             })
-            .await;
+            .await
         });
 
-        for _ in 0..20 {
+        for _ in 0..30 {
             if sock.exists() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+
+        let mode = std::fs::metadata(&sock)
+            .expect("sock meta")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
 
         let resp: IpcResponse = ipc_call(&sock_str, &IpcRequest::GetControllerStatus)
             .await
@@ -253,6 +243,8 @@ mod tests {
             other => panic!("unexpected IPC response: {other:?}"),
         }
 
-        task.abort();
+        cancel.cancel();
+        task.await.expect("join ipc").expect("serve_ipc ok");
+        assert!(!sock.exists(), "socket file must be removed on shutdown");
     }
 }

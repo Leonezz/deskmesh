@@ -1,6 +1,13 @@
+pub mod fs_util;
+pub mod paths;
+
+pub use fs_util::atomic_write;
+pub use paths::DeskMeshPaths;
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::net::SocketAddr;
 use thiserror::Error;
 
 /// Protocol version advertised in mDNS TXT records and control handshakes.
@@ -198,6 +205,14 @@ pub struct FileTransferHeader {
     pub overwrite: bool,
 }
 
+/// Server prelude sent in response to a `Pull` request before raw file bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PullStreamStart {
+    Ready(FileTransferHeader),
+    Error { message: String },
+}
+
 /// Trailer frame carrying integrity metadata after streaming file bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileTransferTrailer {
@@ -215,48 +230,63 @@ pub struct FileTransferAck {
     pub error: Option<String>,
 }
 
-/// Screen observation mode serialized across RPC / IPC boundaries.
+/// Screen observation mode shared across GUI engine, RPC, and IPC boundaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ObserveModeDto {
+pub enum ObserveMode {
     Image,
     Tree,
     TreeAndImage,
 }
 
-/// Normalized `[0.0, 1.0]` rectangle DTO independent of DPI scaling.
+/// Normalized `[0.0, 1.0]` rectangle independent of DPI scaling.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct NormalizedRectDto {
+pub struct NormalizedRect {
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
 }
 
-/// UI element DTO exposed with a Set-of-Mark ID.
+impl NormalizedRect {
+    pub fn is_valid(&self) -> bool {
+        (0.0..=1.0).contains(&self.x)
+            && (0.0..=1.0).contains(&self.y)
+            && self.width >= 0.0
+            && self.height >= 0.0
+            && self.x + self.width <= 1.0001
+            && self.y + self.height <= 1.0001
+    }
+
+    pub fn center(&self) -> (f32, f32) {
+        (self.x + self.width * 0.5, self.y + self.height * 0.5)
+    }
+}
+
+/// Interactive accessibility/UI element exposed with a Set-of-Mark ID.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct UiElementDto {
+pub struct UiElement {
     pub id: u32,
     pub role: String,
     pub label: String,
-    pub rect: NormalizedRectDto,
+    pub rect: NormalizedRect,
     pub enabled: bool,
 }
 
-/// Screen observation snapshot DTO.
+/// Snapshot returned by `screen_observe`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ScreenObservationDto {
+pub struct ScreenObservation {
     pub width: u32,
     pub height: u32,
     pub image_base64: Option<String>,
-    pub elements: Vec<UiElementDto>,
+    pub elements: Vec<UiElement>,
     pub fallback_to_vision: bool,
 }
 
-/// UI action DTO dispatched by `ui_action`.
+/// UI action dispatched by `ui_action`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
-pub enum UiActionDto {
+pub enum UiAction {
     Click {
         element_id: Option<u32>,
         x: Option<f32>,
@@ -277,24 +307,53 @@ pub enum UiActionDto {
     },
 }
 
-/// Managed process status DTO returned over RPC / IPC.
+/// Lifecycle state of a managed background process on a DeskMesh node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ProcessStatusDto {
+pub enum ProcessStatus {
     Running,
     Exited { code: i32 },
     Killed,
 }
 
+/// Health check severity shown in the Node view, local IPC, and diagnostics CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckStatus {
+    Ok,
+    Warning,
+    ActionRequired,
+}
+
+/// Single platform environment readiness check item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformCheckItem {
+    pub title: String,
+    pub detail: String,
+    pub status: CheckStatus,
+}
+
+/// Peer discovered on the LAN via mDNS or entered manually (e.g., Tailscale IP).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredPeer {
+    pub id: NodeId,
+    pub name: String,
+    pub os: OsKind,
+    pub arch: Arch,
+    pub short_fingerprint: String,
+    pub protocol_version: String,
+    pub addr: SocketAddr,
+}
+
 /// Control-plane RPC request messages sent over `StreamKind::Control`.
+///
+/// Note: `PermissionLevel` changes are intentionally local-only (via `NodeIpcRequest`)
+/// and are never exposed as a remote RPC.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlRequest {
     Ping,
     GetNodeInfo,
-    SetPermission {
-        level: PermissionLevel,
-    },
     TriggerKillSwitch,
     ResetKillSwitch,
     ExecCommand {
@@ -321,11 +380,11 @@ pub enum ControlRequest {
         force: bool,
     },
     ScreenObserve {
-        mode: ObserveModeDto,
+        mode: ObserveMode,
         max_width: Option<u32>,
     },
     UiAction {
-        action: UiActionDto,
+        action: UiAction,
     },
     RollbackSnapshot {
         provider: String,
@@ -351,11 +410,11 @@ pub enum ControlResponse {
     },
     ProcessStarted {
         process_id: String,
-        status: ProcessStatusDto,
+        status: ProcessStatus,
     },
     ProcessPolled {
         process_id: String,
-        status: ProcessStatusDto,
+        status: ProcessStatus,
         output_chunk: String,
         next_offset: usize,
     },
@@ -364,7 +423,7 @@ pub enum ControlResponse {
         terminated: bool,
     },
     Observation {
-        observation: ScreenObservationDto,
+        observation: ScreenObservation,
     },
     UiActionDone {
         ok: bool,
@@ -382,18 +441,6 @@ pub enum ControlResponse {
     },
 }
 
-/// Summary of a LAN-discovered or manually registered peer returned over local IPC.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DiscoveredPeerDto {
-    pub id: NodeId,
-    pub name: String,
-    pub os: OsKind,
-    pub arch: Arch,
-    pub short_fingerprint: String,
-    pub protocol_version: String,
-    pub addr: String,
-}
-
 /// Local IPC requests sent from CLI / MCP / GPUI to the local Controller daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -402,7 +449,7 @@ pub enum IpcRequest {
     ListNodes,
     ListDiscovered,
     AddManualPeer {
-        peer: DiscoveredPeerDto,
+        peer: DiscoveredPeer,
     },
     PairNode {
         addr: String,
@@ -425,47 +472,9 @@ pub enum IpcRequest {
         #[serde(default = "default_true")]
         overwrite: bool,
     },
-    ExecCommand {
+    ForwardControl {
         node: String,
-        command: String,
-        cwd: Option<String>,
-        timeout_secs: Option<u64>,
-        #[serde(default)]
-        env: BTreeMap<String, String>,
-    },
-    ProcessStart {
-        node: String,
-        command: String,
-        cwd: Option<String>,
-        #[serde(default)]
-        env: BTreeMap<String, String>,
-    },
-    ProcessPoll {
-        node: String,
-        process_id: String,
-        #[serde(default)]
-        since_offset: usize,
-    },
-    ProcessKill {
-        node: String,
-        process_id: String,
-        #[serde(default)]
-        force: bool,
-    },
-    ScreenObserve {
-        node: String,
-        mode: ObserveModeDto,
-        max_width: Option<u32>,
-    },
-    UiAction {
-        node: String,
-        action: UiActionDto,
-    },
-    RollbackSnapshot {
-        node: String,
-        provider: String,
-        target: String,
-        snapshot: String,
+        request: ControlRequest,
     },
 }
 
@@ -490,7 +499,7 @@ pub enum IpcResponse {
         nodes: Vec<NodeInfo>,
     },
     Discovered {
-        peers: Vec<DiscoveredPeerDto>,
+        peers: Vec<DiscoveredPeer>,
     },
     Paired {
         node: NodeInfo,
@@ -500,6 +509,43 @@ pub enum IpcResponse {
     },
     Control {
         response: ControlResponse,
+    },
+    Ack,
+    Error {
+        code: String,
+        message: String,
+    },
+}
+
+/// Local IPC requests sent from CLI / GPUI to a co-located Node daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum NodeIpcRequest {
+    GetNodeStatus,
+    RegeneratePairingCode,
+    SetPermission { level: PermissionLevel },
+    SetKillSwitch { active: bool },
+    HealthCheck,
+}
+
+/// Local IPC responses returned from a co-located Node daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum NodeIpcResponse {
+    NodeStatus {
+        info: NodeInfo,
+        fingerprint_short: String,
+        pairing_code: Option<String>,
+        pairing_expires_at: Option<u64>,
+        kill_switch_active: bool,
+        paired_count: usize,
+    },
+    PairingCode {
+        code: String,
+        expires_at_unix_secs: u64,
+    },
+    Health {
+        items: Vec<PlatformCheckItem>,
     },
     Ack,
     Error {
@@ -560,12 +606,33 @@ mod tests {
         let decoded: ControlRequest = serde_json::from_str(&encoded).expect("deserialize request");
         assert_eq!(decoded, req);
 
-        let ipc = IpcRequest::PairNode {
-            addr: "192.168.1.42:48120".to_string(),
-            code: "482913".to_string(),
+        let fwd = IpcRequest::ForwardControl {
+            node: "win-test".to_string(),
+            request: req,
         };
-        let enc_ipc = serde_json::to_string(&ipc).expect("serialize ipc");
-        let dec_ipc: IpcRequest = serde_json::from_str(&enc_ipc).expect("deserialize ipc");
-        assert_eq!(dec_ipc, ipc);
+        let enc_fwd = serde_json::to_string(&fwd).expect("serialize forward");
+        let dec_fwd: IpcRequest = serde_json::from_str(&enc_fwd).expect("deserialize forward");
+        assert_eq!(dec_fwd, fwd);
+
+        let node_req = NodeIpcRequest::SetPermission {
+            level: PermissionLevel::ReadOnly,
+        };
+        let enc_node = serde_json::to_string(&node_req).expect("serialize node ipc");
+        let dec_node: NodeIpcRequest =
+            serde_json::from_str(&enc_node).expect("deserialize node ipc");
+        assert_eq!(dec_node, node_req);
+    }
+
+    #[test]
+    fn normalized_rect_center_and_bounds() {
+        let ok = NormalizedRect {
+            x: 0.2,
+            y: 0.4,
+            width: 0.4,
+            height: 0.2,
+        };
+        assert!(ok.is_valid());
+        assert!((ok.center().0 - 0.4).abs() < 0.001);
+        assert!((ok.center().1 - 0.5).abs() < 0.001);
     }
 }
