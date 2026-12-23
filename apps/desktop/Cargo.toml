@@ -11,12 +11,17 @@ path = "src/main.rs"
 
 [dependencies]
 deskmesh-controller.workspace = true
+deskmesh-discovery.workspace = true
 deskmesh-gui.workspace = true
 deskmesh-mcp.workspace = true
 deskmesh-node.workspace = true
 deskmesh-protocol.workspace = true
 deskmesh-transport.workspace = true
 gpui-kit.workspace = true
+if-addrs = "0.15"
+serde_json.workspace = true
+sys-locale = "0.3"
+time.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 
