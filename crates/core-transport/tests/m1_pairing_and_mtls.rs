@@ -89,9 +89,14 @@ fn spawn_node_server(
         gate,
     });
     let server = Arc::new(
-        QuicNodeServer::bind(&cfg, node_cert, node_identity_from(&node_info, node_cert), store.clone())
-            .expect("bind QUIC node server")
-            .with_handler(handler),
+        QuicNodeServer::bind(
+            &cfg,
+            node_cert,
+            node_identity_from(&node_info, node_cert),
+            store.clone(),
+        )
+        .expect("bind QUIC node server")
+        .with_handler(handler),
     );
     let cancel = CancellationToken::new();
     let srv_cancel = cancel.clone();
@@ -123,13 +128,26 @@ async fn pairing_then_pinned_mtls_ping_and_node_info() {
     let client = QuicClient::with_defaults(ctrl_cert).expect("quic client");
     let ctrl_store = Arc::new(InMemoryTrustStore::new());
     let paired_node = client
-        .pair_with_node(server.local_addr(), &code, &ctrl_identity, ctrl_store.as_ref())
+        .pair_with_node(
+            server.local_addr(),
+            &code,
+            &ctrl_identity,
+            ctrl_store.as_ref(),
+        )
         .await
         .expect("SPAKE2 pairing should succeed");
 
     assert_eq!(paired_node.fingerprint, node_cert.fingerprint);
-    assert!(ctrl_store.contains(&node_cert.fingerprint).expect("ctrl store"));
-    assert!(node_store.contains(&ctrl_identity.fingerprint).expect("node store"));
+    assert!(
+        ctrl_store
+            .contains(&node_cert.fingerprint)
+            .expect("ctrl store")
+    );
+    assert!(
+        node_store
+            .contains(&ctrl_identity.fingerprint)
+            .expect("node store")
+    );
 
     let session = client
         .connect_trusted(server.local_addr(), ctrl_store)
@@ -172,7 +190,12 @@ async fn concurrent_streams_do_not_head_of_line_block_kill_switch() {
     let client = QuicClient::with_defaults(ctrl_cert).expect("quic client");
     let ctrl_store = Arc::new(InMemoryTrustStore::new());
     client
-        .pair_with_node(server.local_addr(), &code, &ctrl_identity, ctrl_store.as_ref())
+        .pair_with_node(
+            server.local_addr(),
+            &code,
+            &ctrl_identity,
+            ctrl_store.as_ref(),
+        )
         .await
         .expect("pair");
     let session = client
@@ -239,15 +262,33 @@ async fn wrong_pairing_code_fails_and_blocks_mtls() {
     let ctrl_store = Arc::new(InMemoryTrustStore::new());
     let wrong_code = PairingCode::new("999888").expect("valid");
     let res = client
-        .pair_with_node(server.local_addr(), &wrong_code, &ctrl_identity, ctrl_store.as_ref())
+        .pair_with_node(
+            server.local_addr(),
+            &wrong_code,
+            &ctrl_identity,
+            ctrl_store.as_ref(),
+        )
         .await;
 
     assert!(res.is_err(), "pairing with wrong code must fail");
-    assert!(!ctrl_store.contains(&node_cert.fingerprint).expect("ctrl store"));
-    assert!(!node_store.contains(&ctrl_identity.fingerprint).expect("node store"));
+    assert!(
+        !ctrl_store
+            .contains(&node_cert.fingerprint)
+            .expect("ctrl store")
+    );
+    assert!(
+        !node_store
+            .contains(&ctrl_identity.fingerprint)
+            .expect("node store")
+    );
 
-    let mtls_res = client.connect_trusted(server.local_addr(), ctrl_store).await;
-    assert!(mtls_res.is_err(), "unpaired controller must not connect over mTLS");
+    let mtls_res = client
+        .connect_trusted(server.local_addr(), ctrl_store)
+        .await;
+    assert!(
+        mtls_res.is_err(),
+        "unpaired controller must not connect over mTLS"
+    );
 
     cancel.cancel();
     let _ = task.await;
@@ -263,7 +304,9 @@ async fn untrusted_peer_rejected_when_no_pairing_ticket() {
 
     let client = QuicClient::with_defaults(ctrl_cert).expect("quic client");
     let ctrl_store = Arc::new(InMemoryTrustStore::new());
-    let res = client.connect_trusted(server.local_addr(), ctrl_store).await;
+    let res = client
+        .connect_trusted(server.local_addr(), ctrl_store)
+        .await;
     assert!(res.is_err(), "untrusted peer must fail TLS handshake");
 
     cancel.cancel();

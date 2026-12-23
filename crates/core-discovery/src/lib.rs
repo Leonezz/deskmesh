@@ -141,8 +141,9 @@ pub struct MdnsDiscovery {
 impl MdnsDiscovery {
     /// Start an mDNS daemon and begin browsing for `_deskmesh._tcp.local.`.
     pub fn new() -> Result<Self, DiscoveryError> {
-        let daemon = ServiceDaemon::new()
-            .map_err(|err| DiscoveryError::Unavailable(format!("failed to start mdns-sd: {err}")))?;
+        let daemon = ServiceDaemon::new().map_err(|err| {
+            DiscoveryError::Unavailable(format!("failed to start mdns-sd: {err}"))
+        })?;
         let browse_rx = daemon.browse(MDNS_SERVICE_TYPE).map_err(|err| {
             DiscoveryError::Unavailable(format!("failed to browse {MDNS_SERVICE_TYPE}: {err}"))
         })?;
@@ -201,9 +202,9 @@ impl DiscoveryBackend for MdnsDiscovery {
         }
 
         let fullname = info.get_fullname().to_string();
-        self.daemon
-            .register(info)
-            .map_err(|err| DiscoveryError::Unavailable(format!("failed to register mDNS: {err}")))?;
+        self.daemon.register(info).map_err(|err| {
+            DiscoveryError::Unavailable(format!("failed to register mDNS: {err}"))
+        })?;
 
         *self.registered_fullname.lock() = Some(fullname);
         Ok(())

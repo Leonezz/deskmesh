@@ -354,57 +354,52 @@ impl DeskMeshMcpServer {
     ) -> CallToolResult {
         fn parse<T: serde::de::DeserializeOwned>(
             args: &serde_json::Map<String, serde_json::Value>,
-        ) -> Result<Parameters<T>, CallToolResult> {
+        ) -> Result<Parameters<T>, String> {
             serde_json::from_value(serde_json::Value::Object(args.clone()))
                 .map(Parameters)
-                .map_err(|err| {
-                    CallToolResult::error(vec![ContentBlock::text(format!(
-                        "failed to deserialize parameters: {err}"
-                    ))])
-                })
+                .map_err(|err| format!("failed to deserialize parameters: {err}"))
         }
+        let err_result = |msg: String| CallToolResult::error(vec![ContentBlock::text(msg)]);
 
         match name {
             "list_nodes" => self.list_nodes().await,
             "push_file" => match parse(args) {
                 Ok(p) => self.push_file(p).await,
-                Err(e) => e,
+                Err(msg) => err_result(msg),
             },
             "pull_file" => match parse(args) {
                 Ok(p) => self.pull_file(p).await,
-                Err(e) => e,
+                Err(msg) => err_result(msg),
             },
             "exec_command" => match parse(args) {
                 Ok(p) => self.exec_command(p).await,
-                Err(e) => e,
+                Err(msg) => err_result(msg),
             },
             "process_start" => match parse(args) {
                 Ok(p) => self.process_start(p).await,
-                Err(e) => e,
+                Err(msg) => err_result(msg),
             },
             "process_poll" => match parse(args) {
                 Ok(p) => self.process_poll(p).await,
-                Err(e) => e,
+                Err(msg) => err_result(msg),
             },
             "process_kill" => match parse(args) {
                 Ok(p) => self.process_kill(p).await,
-                Err(e) => e,
+                Err(msg) => err_result(msg),
             },
             "screen_observe" => match parse(args) {
                 Ok(p) => self.screen_observe(p).await,
-                Err(e) => e,
+                Err(msg) => err_result(msg),
             },
             "ui_action" => match parse(args) {
                 Ok(p) => self.ui_action(p).await,
-                Err(e) => e,
+                Err(msg) => err_result(msg),
             },
             "rollback_snapshot" => match parse(args) {
                 Ok(p) => self.rollback_snapshot(p).await,
-                Err(e) => e,
+                Err(msg) => err_result(msg),
             },
-            other => CallToolResult::error(vec![ContentBlock::text(format!(
-                "unknown tool '{other}'"
-            ))]),
+            other => err_result(format!("unknown tool '{other}'")),
         }
     }
 }
@@ -473,7 +468,10 @@ impl DeskMeshMcpServer {
         description = "Start a long-running task or GUI application in the background and return its process ID.",
         annotations(read_only_hint = false)
     )]
-    async fn process_start(&self, Parameters(args): Parameters<ProcessStartArgs>) -> CallToolResult {
+    async fn process_start(
+        &self,
+        Parameters(args): Parameters<ProcessStartArgs>,
+    ) -> CallToolResult {
         self.call_backend(IpcRequest::ForwardControl {
             node: args.node,
             request: ControlRequest::ProcessStart {

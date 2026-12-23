@@ -31,9 +31,11 @@ impl NodeCertificate {
     pub fn generate(node_id: &NodeId) -> Result<Self, CryptoError> {
         let key_pair = KeyPair::generate_for(&PKCS_ED25519)
             .map_err(|err| CryptoError::KeyGeneration(err.to_string()))?;
-        let params =
-            CertificateParams::new(vec!["deskmesh.local".to_string(), node_id.as_str().to_string()])
-                .map_err(|err| CryptoError::KeyGeneration(err.to_string()))?;
+        let params = CertificateParams::new(vec![
+            "deskmesh.local".to_string(),
+            node_id.as_str().to_string(),
+        ])
+        .map_err(|err| CryptoError::KeyGeneration(err.to_string()))?;
         let cert = params
             .self_signed(&key_pair)
             .map_err(|err| CryptoError::KeyGeneration(err.to_string()))?;

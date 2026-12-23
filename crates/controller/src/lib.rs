@@ -218,7 +218,11 @@ impl AuditContext {
         let (node, detail) = match resp {
             IpcResponse::Paired { node } => (
                 Some(node.name.clone()),
-                format!("paired {} @ {}", node.id, node.address.as_deref().unwrap_or("-")),
+                format!(
+                    "paired {} @ {}",
+                    node.id,
+                    node.address.as_deref().unwrap_or("-")
+                ),
             ),
             IpcResponse::FileTransferred { result } => (
                 self.node,
@@ -226,10 +230,16 @@ impl AuditContext {
             ),
             IpcResponse::Control {
                 response: ControlResponse::CommandResult { exit_code, .. },
-            } => (self.node, format!("{} (exit {exit_code})", self.base_detail)),
+            } => (
+                self.node,
+                format!("{} (exit {exit_code})", self.base_detail),
+            ),
             IpcResponse::Control {
                 response: ControlResponse::ProcessStarted { process_id, .. },
-            } => (self.node, format!("{} (pid={process_id})", self.base_detail)),
+            } => (
+                self.node,
+                format!("{} (pid={process_id})", self.base_detail),
+            ),
             IpcResponse::Control {
                 response: ControlResponse::Observation { observation },
             } => (
@@ -387,8 +397,8 @@ impl ControllerService {
         let addr: SocketAddr = addr_str.parse().map_err(|err| {
             ControllerError::InvalidArg(format!("invalid addr '{addr_str}': {err}"))
         })?;
-        let code =
-            PairingCode::new(code_str).map_err(|err| ControllerError::InvalidArg(err.to_string()))?;
+        let code = PairingCode::new(code_str)
+            .map_err(|err| ControllerError::InvalidArg(err.to_string()))?;
 
         let paired = self
             .quic_client
@@ -422,7 +432,12 @@ impl ControllerService {
             .get_paired(node)
             .ok_or_else(|| ControllerError::NodeNotFound(node.to_string()))?;
 
-        if let Some(session) = self.sessions.read().await.get(node_info.id.as_str()).cloned()
+        if let Some(session) = self
+            .sessions
+            .read()
+            .await
+            .get(node_info.id.as_str())
+            .cloned()
             && session.is_open()
         {
             return Ok(session);
@@ -535,17 +550,19 @@ impl ControllerService {
                 local_path,
                 remote_path,
                 overwrite,
-            } => self
-                .forward_transfer(&node, true, local_path, remote_path, overwrite)
-                .await,
+            } => {
+                self.forward_transfer(&node, true, local_path, remote_path, overwrite)
+                    .await
+            }
             IpcRequest::PullFile {
                 node,
                 remote_path,
                 local_path,
                 overwrite,
-            } => self
-                .forward_transfer(&node, false, local_path, remote_path, overwrite)
-                .await,
+            } => {
+                self.forward_transfer(&node, false, local_path, remote_path, overwrite)
+                    .await
+            }
         }
     }
 
@@ -580,7 +597,12 @@ impl ControllerService {
         match result {
             Ok(result) => IpcResponse::FileTransferred { result },
             Err(err) => IpcResponse::Error {
-                code: if is_push { "push_failed" } else { "pull_failed" }.to_string(),
+                code: if is_push {
+                    "push_failed"
+                } else {
+                    "pull_failed"
+                }
+                .to_string(),
                 message: err.to_string(),
             },
         }

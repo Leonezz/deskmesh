@@ -251,20 +251,18 @@ impl NodeRequestHandler for NodeRpcHandler {
                     message: err.to_string(),
                 },
             },
-            ControlRequest::ProcessKill { process_id, force } => match self
-                .exec
-                .kill(&ProcessId(process_id.clone()), force)
-                .await
-            {
-                Ok(terminated) => ControlResponse::ProcessKilled {
-                    process_id,
-                    terminated,
-                },
-                Err(err) => ControlResponse::Error {
-                    code: "process_kill_error".to_string(),
-                    message: err.to_string(),
-                },
-            },
+            ControlRequest::ProcessKill { process_id, force } => {
+                match self.exec.kill(&ProcessId(process_id.clone()), force).await {
+                    Ok(terminated) => ControlResponse::ProcessKilled {
+                        process_id,
+                        terminated,
+                    },
+                    Err(err) => ControlResponse::Error {
+                        code: "process_kill_error".to_string(),
+                        message: err.to_string(),
+                    },
+                }
+            }
             ControlRequest::ScreenObserve { mode, max_width } => {
                 match self.gui.observe(mode, max_width).await {
                     Ok(observation) => ControlResponse::Observation { observation },
@@ -497,11 +495,7 @@ impl NodeService {
         match req {
             NodeIpcRequest::GetNodeStatus => {
                 let active = self.server.active_pairing_ticket(unix_now_secs());
-                let paired_count = self
-                    .trust_store
-                    .list_peers()
-                    .map(|p| p.len())
-                    .unwrap_or(0);
+                let paired_count = self.trust_store.list_peers().map(|p| p.len()).unwrap_or(0);
                 NodeIpcResponse::NodeStatus {
                     info: self.current_node_info(),
                     fingerprint_short: self.cert.fingerprint.short().to_string(),

@@ -46,7 +46,11 @@ impl TrustStore for InMemoryTrustStore {
     }
 
     fn contains(&self, fingerprint: &Fingerprint) -> Result<bool, CryptoError> {
-        Ok(self.peers.read().iter().any(|p| &p.fingerprint == fingerprint))
+        Ok(self
+            .peers
+            .read()
+            .iter()
+            .any(|p| &p.fingerprint == fingerprint))
     }
 
     fn get_by_fingerprint(

@@ -2,7 +2,9 @@ use crate::framing::{
     ALPN_CONTROL, ALPN_PAIRING, StreamKind, read_frame, read_stream_kind, write_frame,
     write_stream_kind,
 };
-use crate::tls::{build_client_config, build_server_config, extract_alpn, extract_peer_fingerprint};
+use crate::tls::{
+    build_client_config, build_server_config, extract_alpn, extract_peer_fingerprint,
+};
 use crate::transfer::{handle_incoming_file_transfer, pull_file_stream, push_file_stream};
 use crate::{TransportConfig, TransportError};
 use async_trait::async_trait;
@@ -282,13 +284,8 @@ async fn handle_pairing_connection(
         let mut guard = pairing_ticket.lock();
         match guard.as_mut() {
             Some(ticket) => {
-                let res = NodePairer::respond(
-                    ticket,
-                    &node_identity,
-                    init,
-                    &actual_controller_fp,
-                    now,
-                );
+                let res =
+                    NodePairer::respond(ticket, &node_identity, init, &actual_controller_fp, now);
                 if !ticket.is_active(now) {
                     *guard = None;
                     pairing_enabled.store(false, Ordering::SeqCst);
@@ -399,8 +396,10 @@ async fn handle_control_connection(conn: Connection, handler: Arc<dyn NodeReques
                     handle_incoming_file_transfer(&mut send, &mut recv, handler.as_ref()).await;
                 }
                 StreamKind::Pairing => {
-                    conn_for_stream
-                        .close(VarInt::from_u32(CLOSE_FORBIDDEN), b"unexpected pairing stream");
+                    conn_for_stream.close(
+                        VarInt::from_u32(CLOSE_FORBIDDEN),
+                        b"unexpected pairing stream",
+                    );
                 }
             }
         });

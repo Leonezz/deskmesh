@@ -36,7 +36,9 @@ pub fn parse_windows_uia_json(
     screen_h: u32,
 ) -> Result<Vec<UiElement>, GuiError> {
     if screen_w == 0 || screen_h == 0 {
-        return Err(GuiError::ActionFailed("invalid screen dimensions".to_string()));
+        return Err(GuiError::ActionFailed(
+            "invalid screen dimensions".to_string(),
+        ));
     }
     let nodes: Vec<RawUiaNode> = serde_json::from_str(json)
         .map_err(|err| GuiError::ActionFailed(format!("parse Windows UIA JSON: {err}")))?;

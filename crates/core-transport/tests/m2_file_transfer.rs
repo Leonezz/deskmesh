@@ -98,7 +98,8 @@ async fn setup_paired_session(
 
 #[tokio::test]
 async fn push_and_pull_2mib_binary_with_sha256_verification() {
-    let (dir, client, session, cancel, task) = setup_paired_session(PermissionLevel::TestMode).await;
+    let (dir, client, session, cancel, task) =
+        setup_paired_session(PermissionLevel::TestMode).await;
     let src = dir.path().join("installer.bin");
     let dst_remote = dir.path().join("remote").join("installer.bin");
     let pulled = dir.path().join("pulled.bin");
@@ -150,7 +151,8 @@ async fn push_and_pull_2mib_binary_with_sha256_verification() {
 
 #[tokio::test]
 async fn readonly_node_rejects_push_file() {
-    let (dir, client, session, cancel, task) = setup_paired_session(PermissionLevel::ReadOnly).await;
+    let (dir, client, session, cancel, task) =
+        setup_paired_session(PermissionLevel::ReadOnly).await;
     let src = dir.path().join("app.bin");
     let dst = dir.path().join("blocked.bin");
     std::fs::write(&src, b"installer-bytes").expect("write");

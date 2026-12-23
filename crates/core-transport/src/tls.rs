@@ -82,7 +82,9 @@ impl ServerCertVerifier for PinnedServerVerifier {
                 if trusted {
                     Ok(ServerCertVerified::assertion())
                 } else {
-                    Err(TlsError::InvalidCertificate(CertificateError::UnknownIssuer))
+                    Err(TlsError::InvalidCertificate(
+                        CertificateError::UnknownIssuer,
+                    ))
                 }
             }
         }
@@ -173,7 +175,9 @@ impl ClientCertVerifier for PinnedClientVerifier {
         if self.pairing_enabled.load(Ordering::SeqCst) {
             return Ok(ClientCertVerified::assertion());
         }
-        Err(TlsError::InvalidCertificate(CertificateError::UnknownIssuer))
+        Err(TlsError::InvalidCertificate(
+            CertificateError::UnknownIssuer,
+        ))
     }
 
     fn verify_tls12_signature(

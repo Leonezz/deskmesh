@@ -107,13 +107,19 @@ impl PairingTicket {
     /// Consume one pairing attempt, returning an error if expired, exhausted, or already used.
     pub fn consume_attempt(&mut self, now_unix_secs: u64) -> Result<(), CryptoError> {
         if self.used {
-            return Err(CryptoError::PairingFailed("pairing code already used".to_string()));
+            return Err(CryptoError::PairingFailed(
+                "pairing code already used".to_string(),
+            ));
         }
         if now_unix_secs >= self.expires_at_unix_secs {
-            return Err(CryptoError::PairingFailed("pairing code expired".to_string()));
+            return Err(CryptoError::PairingFailed(
+                "pairing code expired".to_string(),
+            ));
         }
         if self.attempts_remaining == 0 {
-            return Err(CryptoError::PairingFailed("pairing attempts exhausted".to_string()));
+            return Err(CryptoError::PairingFailed(
+                "pairing attempts exhausted".to_string(),
+            ));
         }
         self.attempts_remaining -= 1;
         Ok(())
@@ -218,10 +224,9 @@ impl ControllerPairer {
             ));
         }
 
-        let spake = self
-            .spake
-            .take()
-            .ok_or_else(|| CryptoError::PairingFailed("SPAKE2 state already consumed".to_string()))?;
+        let spake = self.spake.take().ok_or_else(|| {
+            CryptoError::PairingFailed("SPAKE2 state already consumed".to_string())
+        })?;
         let shared_key = spake
             .finish(&challenge.spake_msg_b)
             .map_err(|err| CryptoError::PairingFailed(format!("SPAKE2 finish failed: {err}")))?;
@@ -266,9 +271,9 @@ impl ControllerPairer {
             ));
         }
 
-        let expected = self
-            .expected_mac_b
-            .ok_or_else(|| CryptoError::PairingFailed("challenge step not completed".to_string()))?;
+        let expected = self.expected_mac_b.ok_or_else(|| {
+            CryptoError::PairingFailed("challenge step not completed".to_string())
+        })?;
         let mac_ok: bool = expected.as_slice().ct_eq(complete.mac_b.as_slice()).into();
         if !mac_ok {
             return Err(CryptoError::PairingFailed(
@@ -349,7 +354,10 @@ impl NodePairer {
     }
 
     /// Verify the controller's `PairConfirm` MAC and produce `PairComplete` + `TrustedPeer`.
-    pub fn verify_confirm(self, confirm: PairConfirm) -> Result<(PairComplete, TrustedPeer), CryptoError> {
+    pub fn verify_confirm(
+        self,
+        confirm: PairConfirm,
+    ) -> Result<(PairComplete, TrustedPeer), CryptoError> {
         verify_mac(
             &self.shared_key,
             ROLE_CONTROLLER,

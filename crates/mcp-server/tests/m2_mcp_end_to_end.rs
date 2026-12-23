@@ -93,7 +93,12 @@ async fn mcp_end_to_end_push_exec_process_and_pull() {
             })),
         )
         .await;
-    assert_eq!(push_res.is_error, Some(false), "push error: {:?}", push_res.content);
+    assert_eq!(
+        push_res.is_error,
+        Some(false),
+        "push error: {:?}",
+        push_res.content
+    );
 
     // 3. exec_command verifying pushed file content
     let cmd = if cfg!(windows) {
@@ -110,7 +115,12 @@ async fn mcp_end_to_end_push_exec_process_and_pull() {
             })),
         )
         .await;
-    assert_eq!(exec_res.is_error, Some(false), "exec error: {:?}", exec_res.content);
+    assert_eq!(
+        exec_res.is_error,
+        Some(false),
+        "exec error: {:?}",
+        exec_res.content
+    );
     let exec_text = serde_json::to_string(&exec_res.content).unwrap();
     assert!(exec_text.contains("hello from deskmesh mcp"));
 
@@ -134,7 +144,10 @@ async fn mcp_end_to_end_push_exec_process_and_pull() {
         .map(|t| t.text.clone())
         .unwrap();
     let parsed: Value = serde_json::from_str(&start_json_str).unwrap();
-    let pid = parsed["response"]["process_id"].as_str().unwrap().to_string();
+    let pid = parsed["response"]["process_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let kill_res = mcp
         .dispatch_tool(

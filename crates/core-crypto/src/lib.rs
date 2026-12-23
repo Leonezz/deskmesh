@@ -159,8 +159,7 @@ mod tests {
         let now = 1_700_000_000;
         let mut ticket = PairingTicket::new(code.clone(), now);
 
-        let controller_id =
-            test_identity("mac-01", "mac-dev", OsKind::MacOs, &"11".repeat(32));
+        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, &"11".repeat(32));
         let node_id = test_identity("win-01", "win-test", OsKind::Windows, &"22".repeat(32));
 
         let (mut controller, init) = ControllerPairer::start(&code, &controller_id);
@@ -191,19 +190,13 @@ mod tests {
         let now = 1_700_000_000;
         let mut ticket = PairingTicket::new(real_code, now);
 
-        let controller_id =
-            test_identity("mac-01", "mac-dev", OsKind::MacOs, &"aa".repeat(32));
+        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, &"aa".repeat(32));
         let node_id = test_identity("win-01", "win-test", OsKind::Windows, &"bb".repeat(32));
 
         let (mut controller, init) = ControllerPairer::start(&wrong_code, &controller_id);
-        let (node, challenge) = NodePairer::respond(
-            &mut ticket,
-            &node_id,
-            init,
-            &controller_id.fingerprint,
-            now,
-        )
-        .expect("node respond");
+        let (node, challenge) =
+            NodePairer::respond(&mut ticket, &node_id, init, &controller_id.fingerprint, now)
+                .expect("node respond");
         assert_eq!(ticket.attempts_remaining, DEFAULT_MAX_PAIRING_ATTEMPTS - 1);
 
         let confirm = controller
@@ -218,21 +211,19 @@ mod tests {
         let now = 1_700_000_000;
         let mut ticket = PairingTicket::new(code.clone(), now);
 
-        let controller_id =
-            test_identity("mac-01", "mac-dev", OsKind::MacOs, &"11".repeat(32));
+        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, &"11".repeat(32));
         let node_id = test_identity("linux-01", "linux-test", OsKind::Linux, &"22".repeat(32));
         let attacker_fp = Fingerprint::new("99".repeat(32));
 
         let (mut controller, init) = ControllerPairer::start(&code, &controller_id);
-        let (node, challenge) = NodePairer::respond(
-            &mut ticket,
-            &node_id,
-            init,
-            &controller_id.fingerprint,
-            now,
-        )
-        .expect("node respond");
-        assert!(controller.handle_challenge(challenge, &attacker_fp).is_err());
+        let (node, challenge) =
+            NodePairer::respond(&mut ticket, &node_id, init, &controller_id.fingerprint, now)
+                .expect("node respond");
+        assert!(
+            controller
+                .handle_challenge(challenge, &attacker_fp)
+                .is_err()
+        );
         drop(node);
     }
 
@@ -242,8 +233,7 @@ mod tests {
         let now = 1_700_000_000;
         let mut ticket = PairingTicket::new(code.clone(), now);
 
-        let controller_id =
-            test_identity("mac-01", "mac-dev", OsKind::MacOs, &"33".repeat(32));
+        let controller_id = test_identity("mac-01", "mac-dev", OsKind::MacOs, &"33".repeat(32));
         let node_id = test_identity("linux-01", "linux-test", OsKind::Linux, &"44".repeat(32));
         let (_, init) = ControllerPairer::start(&code, &controller_id);
 

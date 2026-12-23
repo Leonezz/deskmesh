@@ -197,7 +197,10 @@ pub async fn pull_file_stream(
             0,
             String::new(),
             start,
-            Some(format!("destination already exists: {}", local_path.display())),
+            Some(format!(
+                "destination already exists: {}",
+                local_path.display()
+            )),
         ));
     }
 
@@ -228,9 +231,9 @@ pub async fn pull_file_stream(
     };
 
     let parent = parent_or_dot(local_path);
-    tokio::fs::create_dir_all(parent).await.map_err(|err| {
-        TransportError::Stream(format!("create dir {}: {err}", parent.display()))
-    })?;
+    tokio::fs::create_dir_all(parent)
+        .await
+        .map_err(|err| TransportError::Stream(format!("create dir {}: {err}", parent.display())))?;
 
     let tmp = tempfile::Builder::new()
         .prefix(".deskmesh-part-")

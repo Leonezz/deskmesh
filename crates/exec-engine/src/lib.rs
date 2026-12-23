@@ -419,10 +419,8 @@ impl ExecEngine for LocalExecEngine {
             }
         };
 
-        let raw_stdout =
-            String::from_utf8_lossy(&out_task.await.unwrap_or_default()).into_owned();
-        let raw_stderr =
-            String::from_utf8_lossy(&err_task.await.unwrap_or_default()).into_owned();
+        let raw_stdout = String::from_utf8_lossy(&out_task.await.unwrap_or_default()).into_owned();
+        let raw_stderr = String::from_utf8_lossy(&err_task.await.unwrap_or_default()).into_owned();
         let (stdout, out_trunc) = truncate_head_tail(raw_stdout, self.max_output_bytes);
         let (stderr, err_trunc) = truncate_head_tail(raw_stderr, self.max_output_bytes);
 
@@ -536,8 +534,8 @@ impl ExecEngine for LocalExecEngine {
                     .args(["-TERM", &os_pid.to_string()])
                     .status()
                     .await;
-                let _ = tokio::time::timeout(Duration::from_millis(200), proc_entry.child.wait())
-                    .await;
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(200), proc_entry.child.wait()).await;
             }
             proc_entry.status = ProcessStatus::Killed;
             return Ok(true);
@@ -608,12 +606,12 @@ mod tests {
     #[test]
     fn ring_log_buffer_bounds_memory_and_keeps_offsets() {
         let mut ring = RingLogBuffer::new(128);
-        ring.push(&vec![b'x'; 100]);
+        ring.push(&[b'x'; 100]);
         let (first, off1) = ring.read_since(0);
         assert_eq!(first.len(), 100);
         assert_eq!(off1, 100);
 
-        ring.push(&vec![b'y'; 80]);
+        ring.push(&[b'y'; 80]);
         let (delta, off2) = ring.read_since(off1);
         assert_eq!(delta.len(), 80);
         assert_eq!(off2, 180);

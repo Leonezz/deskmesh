@@ -23,7 +23,9 @@ pub enum SnapshotError {
 
 fn validate_param(label: &str, value: &str) -> Result<(), SnapshotError> {
     if value.trim().is_empty() {
-        return Err(SnapshotError::InvalidInput(format!("{label} must not be empty")));
+        return Err(SnapshotError::InvalidInput(format!(
+            "{label} must not be empty"
+        )));
     }
     if value.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
         return Err(SnapshotError::InvalidInput(format!(
@@ -45,7 +47,11 @@ pub struct SnapshotCommandSpec {
 #[async_trait]
 pub trait SnapshotProvider: Send + Sync {
     fn name(&self) -> &'static str;
-    fn build_command(&self, target: &str, snapshot: &str) -> Result<SnapshotCommandSpec, SnapshotError>;
+    fn build_command(
+        &self,
+        target: &str,
+        snapshot: &str,
+    ) -> Result<SnapshotCommandSpec, SnapshotError>;
 
     async fn rollback(&self, target: &str, snapshot: &str) -> Result<String, SnapshotError> {
         let spec = self.build_command(target, snapshot)?;
@@ -229,7 +235,10 @@ mod tests {
         // The command string must remain constant and never embed user input.
         assert!(!h_cmd.args[3].contains("Remove-Item"));
         assert!(h_cmd.args[3].contains("$env:DM_VM_TARGET"));
-        assert_eq!(h_cmd.env[0], ("DM_VM_TARGET".to_string(), evil_target.to_string()));
+        assert_eq!(
+            h_cmd.env[0],
+            ("DM_VM_TARGET".to_string(), evil_target.to_string())
+        );
 
         let q = SnapshotManager::resolve_provider("proxmox").unwrap();
         let q_cmd = q.build_command("102", "baseline").unwrap();

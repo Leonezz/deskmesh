@@ -32,11 +32,33 @@ fn fill_rect(img: &mut RgbImage, x0: u32, y0: u32, w: u32, h: u32, color: Rgb<u8
     }
 }
 
-fn stroke_rect(img: &mut RgbImage, x0: u32, y0: u32, w: u32, h: u32, thickness: u32, color: Rgb<u8>) {
+fn stroke_rect(
+    img: &mut RgbImage,
+    x0: u32,
+    y0: u32,
+    w: u32,
+    h: u32,
+    thickness: u32,
+    color: Rgb<u8>,
+) {
     fill_rect(img, x0, y0, w, thickness, color);
-    fill_rect(img, x0, y0.saturating_add(h).saturating_sub(thickness), w, thickness, color);
+    fill_rect(
+        img,
+        x0,
+        y0.saturating_add(h).saturating_sub(thickness),
+        w,
+        thickness,
+        color,
+    );
     fill_rect(img, x0, y0, thickness, h, color);
-    fill_rect(img, x0.saturating_add(w).saturating_sub(thickness), y0, thickness, h, color);
+    fill_rect(
+        img,
+        x0.saturating_add(w).saturating_sub(thickness),
+        y0,
+        thickness,
+        h,
+        color,
+    );
 }
 
 fn draw_id_badge(img: &mut RgbImage, x: u32, y: u32, id: u32, bg: Rgb<u8>, fg: Rgb<u8>) {

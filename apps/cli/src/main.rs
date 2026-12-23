@@ -12,10 +12,13 @@ use deskmesh_node::{NodeConfig, NodeService, run_desktop_worker};
 use deskmesh_protocol::{
     IpcRequest, IpcResponse, NodeId, PROTOCOL_VERSION, PairingCode, PermissionLevel,
 };
-use deskmesh_transport::{default_controller_ipc_path, default_worker_ipc_path, ipc_call};
+use deskmesh_transport::{
+    default_controller_ipc_path, default_node_ipc_path, default_worker_ipc_path, ipc_call,
+};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -38,6 +41,8 @@ enum Command {
         permission: CliPermission,
         #[arg(long, default_value_t = DEFAULT_QUIC_PORT)]
         port: u16,
+        #[arg(long)]
+        ipc: Option<String>,
         #[arg(long)]
         no_mdns: bool,
         #[arg(long)]
@@ -160,6 +165,14 @@ enum CliTransport {
     Http,
 }
 
+fn spawn_ctrl_c_watcher(cancel: CancellationToken) {
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            cancel.cancel();
+        }
+    });
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -173,6 +186,7 @@ async fn main() -> Result<()> {
             name,
             permission,
             port,
+            ipc,
             no_mdns,
             data_dir,
         } => {
@@ -181,6 +195,7 @@ async fn main() -> Result<()> {
                 display_name: name,
                 permission: permission.into(),
                 listen_port: port,
+                ipc_path: ipc.unwrap_or_else(default_node_ipc_path),
                 enable_mdns: !no_mdns,
                 ..NodeConfig::default()
             };
@@ -188,23 +203,40 @@ async fn main() -> Result<()> {
                 config.data_dir = dir;
             }
 
-            let service = NodeService::start(config)?;
+            let ipc_path = config.ipc_path.clone();
+            let service = Arc::new(NodeService::start(config)?);
             let code = service.open_pairing_code();
             println!("DeskMesh Node v{PROTOCOL_VERSION} started");
             println!("  Node ID      : {}", service.config().node_id);
-            println!("  Fingerprint  : {}", service.certificate().fingerprint.short());
+            println!(
+                "  Fingerprint  : {}",
+                service.certificate().fingerprint.short()
+            );
             println!("  Listen Addr  : {}", service.local_addr());
+            println!("  Local IPC    : {ipc_path}");
             println!("  Permission   : {}", service.config().permission.label());
-            println!("  mDNS         : {}", if service.config().enable_mdns { MDNS_SERVICE_TYPE } else { "disabled" });
+            println!(
+                "  mDNS         : {}",
+                if service.config().enable_mdns {
+                    MDNS_SERVICE_TYPE
+                } else {
+                    "disabled"
+                }
+            );
             println!("  Pairing Code : {code} (valid 180s)");
             println!("Press Ctrl+C to stop.");
 
-            tokio::select! {
-                _ = service.run() => {}
-                _ = tokio::signal::ctrl_c() => {
-                    service.shutdown();
-                }
-            }
+            let cancel = CancellationToken::new();
+            spawn_ctrl_c_watcher(cancel.clone());
+
+            let ipc_svc = service.clone();
+            let ipc_cancel = cancel.clone();
+            let ipc_task =
+                tokio::spawn(async move { ipc_svc.run_local_ipc(&ipc_path, ipc_cancel).await });
+
+            service.run(cancel).await;
+            service.shutdown();
+            let _ = ipc_task.await;
         }
         Command::Controller {
             ipc,
@@ -225,15 +257,24 @@ async fn main() -> Result<()> {
             let service = Arc::new(ControllerService::start(config)?);
             println!("DeskMesh Controller v{PROTOCOL_VERSION} started");
             println!("  Controller ID : {}", service.config().controller_id);
-            println!("  Fingerprint   : {}", service.certificate().fingerprint.short());
+            println!(
+                "  Fingerprint   : {}",
+                service.certificate().fingerprint.short()
+            );
             println!("  IPC Endpoint  : {}", service.config().ipc_path);
-            println!("  mDNS          : {}", if service.config().enable_mdns { MDNS_SERVICE_TYPE } else { "disabled" });
+            println!(
+                "  mDNS          : {}",
+                if service.config().enable_mdns {
+                    MDNS_SERVICE_TYPE
+                } else {
+                    "disabled"
+                }
+            );
             println!("Press Ctrl+C to stop.");
 
-            tokio::select! {
-                res = service.run_ipc_server() => { res?; }
-                _ = tokio::signal::ctrl_c() => {}
-            }
+            let cancel = CancellationToken::new();
+            spawn_ctrl_c_watcher(cancel.clone());
+            service.run_ipc_server(cancel).await?;
         }
         Command::Mcp {
             transport,
@@ -244,7 +285,11 @@ async fn main() -> Result<()> {
             let backend = Arc::new(IpcMcpBackend::new(ipc_path));
             match transport {
                 CliTransport::Stdio => serve_stdio(backend).await?,
-                CliTransport::Http => serve_streamable_http(bind, backend).await?,
+                CliTransport::Http => {
+                    let cancel = CancellationToken::new();
+                    spawn_ctrl_c_watcher(cancel.clone());
+                    serve_streamable_http(bind, backend, cancel).await?;
+                }
             }
         }
         Command::Pair { addr, code, ipc } => {
@@ -256,7 +301,10 @@ async fn main() -> Result<()> {
             };
             match ipc_call::<_, IpcResponse>(&ipc_path, &req).await {
                 Ok(IpcResponse::Paired { node }) => {
-                    println!("Paired successfully with {} ({}) at {addr}", node.name, node.id);
+                    println!(
+                        "Paired successfully with {} ({}) at {addr}",
+                        node.name, node.id
+                    );
                 }
                 Ok(IpcResponse::Error { code, message }) => {
                     anyhow::bail!("pairing failed [{code}]: {message}");
@@ -289,7 +337,10 @@ async fn main() -> Result<()> {
                     println!("  Daemon       : RUNNING ({controller_id}, fp:{fingerprint_short})");
                     println!("  Paired       : {paired_count}");
                     println!("  Discovered   : {discovered_count}");
-                    println!("  Kill Switch  : {}", if emergency_stopped { "ACTIVE" } else { "armed" });
+                    println!(
+                        "  Kill Switch  : {}",
+                        if emergency_stopped { "ACTIVE" } else { "armed" }
+                    );
                 }
                 _ => {
                     println!("  Daemon       : not running");
@@ -305,14 +356,15 @@ async fn main() -> Result<()> {
             let ipc_path = ipc.unwrap_or_else(default_worker_ipc_path);
             println!("DeskMesh Desktop Worker listening at {ipc_path}");
             let gui = Arc::new(LocalGuiEngine::new());
-            tokio::select! {
-                res = run_desktop_worker(&ipc_path, gui) => { res?; }
-                _ = tokio::signal::ctrl_c() => {}
-            }
+            let cancel = CancellationToken::new();
+            spawn_ctrl_c_watcher(cancel.clone());
+            run_desktop_worker(&ipc_path, cancel, gui).await?;
         }
         Command::Service { action } => match action {
             ServiceAction::Install => {
-                println!("Service install guide: see docs/PACKAGING.md for platform service registration (systemd --user / launchd / Windows Service + Worker).");
+                println!(
+                    "Service install guide: see docs/PACKAGING.md for platform service registration (systemd --user / launchd / Windows Service + Worker)."
+                );
             }
             ServiceAction::Uninstall => {
                 println!("Service uninstall guide: see docs/PACKAGING.md.");
@@ -348,12 +400,16 @@ async fn main() -> Result<()> {
             restart_service,
         } => {
             if check {
-                let (latest_tag, asset_url) = update::check_github_latest(&repo)?;
+                let (latest_tag, asset_url) = update::check_github_latest(&repo).await?;
                 println!("Current version : v{PROTOCOL_VERSION}");
                 println!("Latest release  : {latest_tag}");
                 match asset_url {
                     Some(url) => println!("Platform asset  : {url}"),
-                    None => println!("Platform asset  : not found for {}/{}", std::env::consts::OS, std::env::consts::ARCH),
+                    None => println!(
+                        "Platform asset  : not found for {}/{}",
+                        std::env::consts::OS,
+                        std::env::consts::ARCH
+                    ),
                 }
                 return Ok(());
             }
@@ -364,11 +420,7 @@ async fn main() -> Result<()> {
             };
 
             if let Some(file_path) = from_file {
-                let report = update::apply_binary_update(
-                    &file_path,
-                    &target,
-                    sha256.as_deref(),
-                )?;
+                let report = update::apply_binary_update(&file_path, &target, sha256.as_deref())?;
                 println!(
                     "Updated {} ({} bytes, sha256:{})",
                     report.target_bin.display(),
@@ -380,7 +432,7 @@ async fn main() -> Result<()> {
                 }
             } else if from_github {
                 let (release_tag, report) =
-                    update::update_from_github(&repo, tag.as_deref(), &target)?;
+                    update::update_from_github(&repo, tag.as_deref(), &target).await?;
                 println!(
                     "Updated {} to {release_tag} ({} bytes, sha256:{})",
                     report.target_bin.display(),
