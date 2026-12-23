@@ -7,10 +7,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::io::Read;
+#[cfg(windows)]
+use std::io::Write;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
@@ -223,7 +225,28 @@ fn build_shell_command(req: &ExecRequest) -> Command {
     cmd
 }
 
-fn run_pty_blocking(req: &ExecRequest, max_output_bytes: usize) -> Result<ExecOutput, ExecError> {
+/// Scan `buf[*scan_pos..]` for ANSI Device Status Report (`ESC[6n`) cursor-position queries,
+/// returning how many new queries were seen while keeping a 3-byte overlap across read chunks.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn scan_dsr_queries(buf: &[u8], scan_pos: &mut usize) -> usize {
+    const DSR_QUERY: &[u8] = b"\x1b[6n";
+    let mut hits = 0usize;
+    while let Some(rel) = buf[*scan_pos..]
+        .windows(DSR_QUERY.len())
+        .position(|w| w == DSR_QUERY)
+    {
+        hits += 1;
+        *scan_pos += rel + DSR_QUERY.len();
+    }
+    *scan_pos = (*scan_pos).max(buf.len().saturating_sub(DSR_QUERY.len() - 1));
+    hits
+}
+
+fn run_pty_blocking(
+    req: &ExecRequest,
+    max_output_bytes: usize,
+    timeout: Duration,
+) -> Result<ExecOutput, ExecError> {
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {
@@ -260,17 +283,56 @@ fn run_pty_blocking(req: &ExecRequest, max_output_bytes: usize) -> Result<ExecOu
         .master
         .try_clone_reader()
         .map_err(|err| ExecError::Failed(format!("pty reader: {err}")))?;
+    #[cfg(windows)]
+    let mut writer = pair
+        .master
+        .take_writer()
+        .map_err(|err| ExecError::Failed(format!("pty writer: {err}")))?;
 
     // Keep pair.master (and ConPTY's input handle on Windows) open until the child exits;
     // dropping the master writer early sends STATUS_CONTROL_C_EXIT to PowerShell under ConPTY.
+    // Under portable-pty 0.9.0, ConPTY is created with PSEUDOCONSOLE_INHERIT_CURSOR and emits
+    // ESC[6n waiting for an ESC[r;cR reply before unblocking startup/close.
     let reader_handle = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = reader.read_to_end(&mut buf);
+        let mut chunk = [0u8; 4096];
+        #[cfg(windows)]
+        let mut scan_pos = 0usize;
+        while let Ok(n) = reader.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            #[cfg(windows)]
+            {
+                let hits = scan_dsr_queries(&buf, &mut scan_pos);
+                for _ in 0..hits {
+                    let _ = writer.write_all(b"\x1b[1;1R");
+                }
+                if hits > 0 {
+                    let _ = writer.flush();
+                }
+            }
+        }
         buf
     });
-    let status = child
-        .wait()
-        .map_err(|err| ExecError::Failed(format!("pty wait: {err}")))?;
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child
+            .try_wait()
+            .map_err(|err| ExecError::Failed(format!("pty try_wait: {err}")))?
+        {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                drop(pair.master);
+                return Err(ExecError::TimedOut(timeout.as_secs()));
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
     drop(pair.master);
     let buf = reader_handle.join().unwrap_or_default();
 
@@ -349,12 +411,9 @@ impl LocalExecEngine {
         let timeout = Duration::from_secs(req.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS));
         let max_bytes = self.max_output_bytes;
 
-        let handle = tokio::task::spawn_blocking(move || run_pty_blocking(&req, max_bytes));
-        match tokio::time::timeout(timeout, handle).await {
-            Ok(Ok(res)) => res,
-            Ok(Err(err)) => Err(ExecError::Failed(format!("pty task join: {err}"))),
-            Err(_) => Err(ExecError::TimedOut(timeout.as_secs())),
-        }
+        tokio::task::spawn_blocking(move || run_pty_blocking(&req, max_bytes, timeout))
+            .await
+            .map_err(|err| ExecError::Failed(format!("pty task join: {err}")))?
     }
 
     fn prune_finished(table: &mut BTreeMap<String, ManagedProcess>) {
@@ -593,6 +652,21 @@ mod tests {
             .expect("exec pty");
         assert_eq!(out.exit_code, 0);
         assert!(out.stdout.contains("pty-ok"));
+    }
+
+    #[test]
+    fn dsr_query_scanner_handles_split_and_repeated_sequences() {
+        let mut buf = Vec::new();
+        let mut scan_pos = 0usize;
+
+        buf.extend_from_slice(b"hello \x1b[6");
+        assert_eq!(scan_dsr_queries(&buf, &mut scan_pos), 0);
+
+        buf.extend_from_slice(b"n world \x1b[6n\x1b[6n");
+        assert_eq!(scan_dsr_queries(&buf, &mut scan_pos), 3);
+
+        buf.extend_from_slice(b" trailing");
+        assert_eq!(scan_dsr_queries(&buf, &mut scan_pos), 0);
     }
 
     #[test]
