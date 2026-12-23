@@ -1,4 +1,5 @@
 use crate::{GuiError, NormalizedRect, UiElement};
+use deskmesh_protocol::atomic_write;
 use serde::Deserialize;
 use std::fs;
 use std::path::Path;
@@ -79,18 +80,8 @@ pub fn parse_linux_atspi_json(
 
 /// Persist a Wayland `xdg-desktop-portal` `restore_token` to disk atomically.
 pub fn save_wayland_restore_token(path: &Path, token: &str) -> Result<(), GuiError> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|err| GuiError::ActionFailed(format!("mkdir {}: {err}", parent.display())))?;
-        }
-    }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, token.trim())
-        .map_err(|err| GuiError::ActionFailed(format!("write token: {err}")))?;
-    fs::rename(&tmp, path)
-        .map_err(|err| GuiError::ActionFailed(format!("rename token: {err}")))?;
-    Ok(())
+    atomic_write(path, token.trim().as_bytes(), true)
+        .map_err(|err| GuiError::ActionFailed(format!("write token: {err}")))
 }
 
 /// Load a previously persisted Wayland `xdg-desktop-portal` `restore_token`.

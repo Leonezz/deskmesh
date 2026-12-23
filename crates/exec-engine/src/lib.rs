@@ -1,20 +1,32 @@
+use async_trait::async_trait;
 use deskmesh_protocol::PermissionLevel;
+pub use deskmesh_protocol::ProcessStatus;
+use parking_lot::{Mutex, RwLock};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::io::{Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::io::Read;
+use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use thiserror::Error;
+use tokio::io::AsyncReadExt;
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex as AsyncMutex;
 
 /// Default maximum captured output bytes per stream before head+tail truncation.
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 32 * 1024;
 
 /// Default synchronous command timeout (60 seconds).
 pub const DEFAULT_TIMEOUT_SECS: u64 = 60;
+
+/// Default bounded output ring buffer size per background process (1 MiB).
+pub const DEFAULT_PROCESS_LOG_BYTES: usize = 1024 * 1024;
+
+/// Maximum number of managed process entries retained in memory.
+pub const MAX_RETAINED_PROCESSES: usize = 64;
 
 /// Identifier for a managed background process on a DeskMesh node.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -34,6 +46,8 @@ pub struct ExecRequest {
     pub cwd: Option<String>,
     pub timeout_secs: Option<u64>,
     pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub use_pty: bool,
 }
 
 /// Output captured from a synchronous command execution.
@@ -43,15 +57,6 @@ pub struct ExecOutput {
     pub stdout: String,
     pub stderr: String,
     pub truncated: bool,
-}
-
-/// Lifecycle state of a background process started via `process_start`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProcessStatus {
-    Running,
-    Exited { code: i32 },
-    Killed,
 }
 
 /// Errors produced by command or PTY execution backends.
@@ -69,16 +74,17 @@ pub enum ExecError {
     Failed(String),
 }
 
-/// Cross-platform interface for running commands and managing background processes.
+/// Cross-platform async interface for running commands and managing background processes.
+#[async_trait]
 pub trait ExecEngine: Send + Sync {
-    fn exec_sync(&self, request: ExecRequest) -> Result<ExecOutput, ExecError>;
-    fn start(&self, request: ExecRequest) -> Result<ProcessId, ExecError>;
-    fn poll(
+    async fn exec_sync(&self, request: ExecRequest) -> Result<ExecOutput, ExecError>;
+    async fn start(&self, request: ExecRequest) -> Result<ProcessId, ExecError>;
+    async fn poll(
         &self,
         process_id: &ProcessId,
         since_offset: usize,
     ) -> Result<(ProcessStatus, String, usize), ExecError>;
-    fn kill(&self, process_id: &ProcessId, force: bool) -> Result<bool, ExecError>;
+    async fn kill(&self, process_id: &ProcessId, force: bool) -> Result<bool, ExecError>;
 }
 
 /// Enforce `PermissionLevel` and `KillSwitch` before running any shell command.
@@ -142,6 +148,54 @@ pub fn truncate_head_tail(input: String, max_bytes: usize) -> (String, bool) {
     (out, true)
 }
 
+/// Bounded ring buffer preserving logical byte offsets for incremental `process_poll`.
+struct RingLogBuffer {
+    base_offset: usize,
+    max_bytes: usize,
+    buf: VecDeque<u8>,
+}
+
+impl RingLogBuffer {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            base_offset: 0,
+            max_bytes: max_bytes.max(128),
+            buf: VecDeque::new(),
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        if bytes.len() >= self.max_bytes {
+            let skip = bytes.len() - self.max_bytes;
+            self.base_offset = self
+                .base_offset
+                .saturating_add(self.buf.len())
+                .saturating_add(skip);
+            self.buf.clear();
+            self.buf.extend(&bytes[skip..]);
+            return;
+        }
+        self.buf.extend(bytes);
+        if self.buf.len() > self.max_bytes {
+            let excess = self.buf.len() - self.max_bytes;
+            self.buf.drain(..excess);
+            self.base_offset = self.base_offset.saturating_add(excess);
+        }
+    }
+
+    fn read_since(&self, since_offset: usize) -> (Vec<u8>, usize) {
+        let end_offset = self.base_offset.saturating_add(self.buf.len());
+        let rel_start = since_offset
+            .saturating_sub(self.base_offset)
+            .min(self.buf.len());
+        let data: Vec<u8> = self.buf.iter().skip(rel_start).copied().collect();
+        (data, end_offset)
+    }
+}
+
 fn build_shell_command(req: &ExecRequest) -> Command {
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("powershell");
@@ -163,32 +217,104 @@ fn build_shell_command(req: &ExecRequest) -> Command {
     for (k, v) in &req.env {
         cmd.env(k, v);
     }
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     cmd
+}
+
+fn run_pty_blocking(req: &ExecRequest, max_output_bytes: usize) -> Result<ExecOutput, ExecError> {
+    let pty_system = native_pty_system();
+    let pair = pty_system
+        .openpty(PtySize {
+            rows: 32,
+            cols: 120,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|err| ExecError::Failed(format!("openpty: {err}")))?;
+
+    let mut cmd = if cfg!(windows) {
+        let mut c = CommandBuilder::new("powershell");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", &req.command]);
+        c
+    } else {
+        let mut c = CommandBuilder::new("sh");
+        c.args(["-c", &req.command]);
+        c
+    };
+    if let Some(cwd) = &req.cwd {
+        cmd.cwd(cwd);
+    }
+    for (k, v) in &req.env {
+        cmd.env(k, v);
+    }
+
+    let mut child = pair
+        .slave
+        .spawn_command(cmd)
+        .map_err(|err| ExecError::Failed(format!("pty spawn: {err}")))?;
+    drop(pair.slave);
+
+    let mut reader = pair
+        .master
+        .try_clone_reader()
+        .map_err(|err| ExecError::Failed(format!("pty reader: {err}")))?;
+    let writer = pair
+        .master
+        .take_writer()
+        .map_err(|err| ExecError::Failed(format!("pty writer: {err}")))?;
+    drop(writer);
+
+    let mut buf = Vec::new();
+    let _ = reader.read_to_end(&mut buf);
+    let status = child
+        .wait()
+        .map_err(|err| ExecError::Failed(format!("pty wait: {err}")))?;
+
+    let raw = String::from_utf8_lossy(&buf).into_owned();
+    let (stdout, truncated) = truncate_head_tail(raw, max_output_bytes);
+    Ok(ExecOutput {
+        exit_code: status.exit_code() as i32,
+        stdout,
+        stderr: String::new(),
+        truncated,
+    })
 }
 
 struct ManagedProcess {
     child: Child,
-    output: Arc<Mutex<Vec<u8>>>,
+    output: Arc<Mutex<RingLogBuffer>>,
     status: ProcessStatus,
+    started_seq: u64,
 }
 
-/// Cross-platform local execution engine with timeout, truncation, and background process tracking.
+/// Cross-platform async local execution engine with timeout, truncation, bounded ring logs,
+/// and background process eviction.
 pub struct LocalExecEngine {
     max_output_bytes: usize,
+    max_process_log_bytes: usize,
     next_id: AtomicU64,
-    processes: Mutex<BTreeMap<String, ManagedProcess>>,
-    permission: Mutex<PermissionLevel>,
+    processes: AsyncMutex<BTreeMap<String, ManagedProcess>>,
+    permission: Arc<RwLock<PermissionLevel>>,
     kill_switch: Arc<AtomicBool>,
 }
 
 impl LocalExecEngine {
     pub fn new(permission: PermissionLevel, kill_switch: Arc<AtomicBool>) -> Self {
+        Self::with_shared_permission(Arc::new(RwLock::new(permission)), kill_switch)
+    }
+
+    pub fn with_shared_permission(
+        permission: Arc<RwLock<PermissionLevel>>,
+        kill_switch: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
+            max_process_log_bytes: DEFAULT_PROCESS_LOG_BYTES,
             next_id: AtomicU64::new(1),
-            processes: Mutex::new(BTreeMap::new()),
-            permission: Mutex::new(permission),
+            processes: AsyncMutex::new(BTreeMap::new()),
+            permission,
             kill_switch,
         }
     }
@@ -198,88 +324,61 @@ impl LocalExecEngine {
         self
     }
 
+    pub fn with_max_process_log_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_process_log_bytes = max_bytes.max(128);
+        self
+    }
+
     pub fn set_permission(&self, level: PermissionLevel) {
-        if let Ok(mut guard) = self.permission.lock() {
-            *guard = level;
-        }
+        *self.permission.write() = level;
     }
 
     fn current_permission(&self) -> PermissionLevel {
-        self.permission
-            .lock()
-            .map(|g| *g)
-            .unwrap_or(PermissionLevel::ReadOnly)
+        *self.permission.read()
     }
 
-    /// Execute a command inside a cross-platform pseudo-terminal (PTY / ConPTY) via `portable-pty`.
-    pub fn exec_pty(&self, req: &ExecRequest) -> Result<ExecOutput, ExecError> {
+    /// Execute a command inside a cross-platform pseudo-terminal (PTY / ConPTY) with timeout.
+    pub async fn exec_pty(&self, req: ExecRequest) -> Result<ExecOutput, ExecError> {
         check_command_allowed(
             &req.command,
             self.current_permission(),
             self.kill_switch.load(Ordering::SeqCst),
         )?;
+        let timeout = Duration::from_secs(req.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS));
+        let max_bytes = self.max_output_bytes;
 
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(PtySize {
-                rows: 32,
-                cols: 120,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|err| ExecError::Failed(format!("openpty: {err}")))?;
-
-        let mut cmd = if cfg!(windows) {
-            let mut c = CommandBuilder::new("powershell");
-            c.args(["-NoProfile", "-NonInteractive", "-Command", &req.command]);
-            c
-        } else {
-            let mut c = CommandBuilder::new("sh");
-            c.args(["-c", &req.command]);
-            c
-        };
-        if let Some(cwd) = &req.cwd {
-            cmd.cwd(cwd);
+        let handle = tokio::task::spawn_blocking(move || run_pty_blocking(&req, max_bytes));
+        match tokio::time::timeout(timeout, handle).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(err)) => Err(ExecError::Failed(format!("pty task join: {err}"))),
+            Err(_) => Err(ExecError::TimedOut(timeout.as_secs())),
         }
-        for (k, v) in &req.env {
-            cmd.env(k, v);
+    }
+
+    fn prune_finished(table: &mut BTreeMap<String, ManagedProcess>) {
+        if table.len() <= MAX_RETAINED_PROCESSES {
+            return;
         }
-
-        let mut child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|err| ExecError::Failed(format!("pty spawn: {err}")))?;
-        drop(pair.slave);
-
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|err| ExecError::Failed(format!("pty reader: {err}")))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|err| ExecError::Failed(format!("pty writer: {err}")))?;
-        drop(writer);
-
-        let mut buf = Vec::new();
-        let _ = reader.read_to_end(&mut buf);
-        let status = child
-            .wait()
-            .map_err(|err| ExecError::Failed(format!("pty wait: {err}")))?;
-
-        let raw = String::from_utf8_lossy(&buf).into_owned();
-        let (stdout, truncated) = truncate_head_tail(raw, self.max_output_bytes);
-        Ok(ExecOutput {
-            exit_code: status.exit_code() as i32,
-            stdout,
-            stderr: String::new(),
-            truncated,
-        })
+        let mut finished: Vec<(u64, String)> = table
+            .iter()
+            .filter(|(_, entry)| !matches!(entry.status, ProcessStatus::Running))
+            .map(|(id, entry)| (entry.started_seq, id.clone()))
+            .collect();
+        finished.sort_by_key(|(seq, _)| *seq);
+        let to_remove = table.len().saturating_sub(MAX_RETAINED_PROCESSES);
+        for (_, id) in finished.into_iter().take(to_remove) {
+            table.remove(&id);
+        }
     }
 }
 
+#[async_trait]
 impl ExecEngine for LocalExecEngine {
-    fn exec_sync(&self, request: ExecRequest) -> Result<ExecOutput, ExecError> {
+    async fn exec_sync(&self, request: ExecRequest) -> Result<ExecOutput, ExecError> {
+        if request.use_pty {
+            return self.exec_pty(request).await;
+        }
+
         check_command_allowed(
             &request.command,
             self.current_permission(),
@@ -294,39 +393,36 @@ impl ExecEngine for LocalExecEngine {
         let mut stdout_pipe = child.stdout.take();
         let mut stderr_pipe = child.stderr.take();
 
-        let out_handle = std::thread::spawn(move || {
+        let out_task = tokio::spawn(async move {
             let mut buf = Vec::new();
             if let Some(mut pipe) = stdout_pipe.take() {
-                let _ = pipe.read_to_end(&mut buf);
+                let _ = pipe.read_to_end(&mut buf).await;
             }
             buf
         });
-        let err_handle = std::thread::spawn(move || {
+        let err_task = tokio::spawn(async move {
             let mut buf = Vec::new();
             if let Some(mut pipe) = stderr_pipe.take() {
-                let _ = pipe.read_to_end(&mut buf);
+                let _ = pipe.read_to_end(&mut buf).await;
             }
             buf
         });
 
-        let start = Instant::now();
-        let exit_code = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status.code().unwrap_or(-1),
-                Ok(None) => {
-                    if start.elapsed() >= timeout {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(ExecError::TimedOut(timeout.as_secs()));
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Err(err) => return Err(ExecError::Failed(format!("wait failed: {err}"))),
+        let exit_code = match tokio::time::timeout(timeout, child.wait()).await {
+            Ok(Ok(status)) => status.code().unwrap_or(-1),
+            Ok(Err(err)) => return Err(ExecError::Failed(format!("wait failed: {err}"))),
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = out_task.await;
+                let _ = err_task.await;
+                return Err(ExecError::TimedOut(timeout.as_secs()));
             }
         };
 
-        let raw_stdout = String::from_utf8_lossy(&out_handle.join().unwrap_or_default()).into_owned();
-        let raw_stderr = String::from_utf8_lossy(&err_handle.join().unwrap_or_default()).into_owned();
+        let raw_stdout =
+            String::from_utf8_lossy(&out_task.await.unwrap_or_default()).into_owned();
+        let raw_stderr =
+            String::from_utf8_lossy(&err_task.await.unwrap_or_default()).into_owned();
         let (stdout, out_trunc) = truncate_head_tail(raw_stdout, self.max_output_bytes);
         let (stderr, err_trunc) = truncate_head_tail(raw_stderr, self.max_output_bytes);
 
@@ -338,7 +434,7 @@ impl ExecEngine for LocalExecEngine {
         })
     }
 
-    fn start(&self, request: ExecRequest) -> Result<ProcessId, ExecError> {
+    async fn start(&self, request: ExecRequest) -> Result<ProcessId, ExecError> {
         check_command_allowed(
             &request.command,
             self.current_permission(),
@@ -349,101 +445,110 @@ impl ExecEngine for LocalExecEngine {
             .spawn()
             .map_err(|err| ExecError::Failed(format!("spawn failed: {err}")))?;
 
-        let output = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let output = Arc::new(Mutex::new(RingLogBuffer::new(self.max_process_log_bytes)));
         if let Some(mut stdout) = child.stdout.take() {
             let buf = output.clone();
-            std::thread::spawn(move || {
+            tokio::spawn(async move {
                 let mut tmp = [0u8; 4096];
-                while let Ok(n) = stdout.read(&mut tmp) {
+                while let Ok(n) = stdout.read(&mut tmp).await {
                     if n == 0 {
                         break;
                     }
-                    if let Ok(mut guard) = buf.lock() {
-                        let _ = guard.write_all(&tmp[..n]);
-                    }
+                    buf.lock().push(&tmp[..n]);
                 }
             });
         }
         if let Some(mut stderr) = child.stderr.take() {
             let buf = output.clone();
-            std::thread::spawn(move || {
+            tokio::spawn(async move {
                 let mut tmp = [0u8; 4096];
-                while let Ok(n) = stderr.read(&mut tmp) {
+                while let Ok(n) = stderr.read(&mut tmp).await {
                     if n == 0 {
                         break;
                     }
-                    if let Ok(mut guard) = buf.lock() {
-                        let _ = guard.write_all(&tmp[..n]);
-                    }
+                    buf.lock().push(&tmp[..n]);
                 }
             });
         }
 
         let seq = self.next_id.fetch_add(1, Ordering::SeqCst);
         let pid = ProcessId(format!("proc-{seq}"));
-        let mut table = self
-            .processes
-            .lock()
-            .map_err(|_| ExecError::Failed("process table lock poisoned".to_string()))?;
+        let mut table = self.processes.lock().await;
+        for entry in table.values_mut() {
+            if matches!(entry.status, ProcessStatus::Running)
+                && let Ok(Some(exit)) = entry.child.try_wait()
+            {
+                entry.status = ProcessStatus::Exited {
+                    code: exit.code().unwrap_or(-1),
+                };
+            }
+        }
         table.insert(
             pid.0.clone(),
             ManagedProcess {
                 child,
                 output,
                 status: ProcessStatus::Running,
+                started_seq: seq,
             },
         );
+        Self::prune_finished(&mut table);
         Ok(pid)
     }
 
-    fn poll(
+    async fn poll(
         &self,
         process_id: &ProcessId,
         since_offset: usize,
     ) -> Result<(ProcessStatus, String, usize), ExecError> {
-        let mut table = self
-            .processes
-            .lock()
-            .map_err(|_| ExecError::Failed("process table lock poisoned".to_string()))?;
+        let mut table = self.processes.lock().await;
         let proc_entry = table
             .get_mut(&process_id.0)
             .ok_or_else(|| ExecError::ProcessNotFound(process_id.clone()))?;
 
-        if matches!(proc_entry.status, ProcessStatus::Running) {
-            if let Ok(Some(exit)) = proc_entry.child.try_wait() {
-                proc_entry.status = ProcessStatus::Exited {
-                    code: exit.code().unwrap_or(-1),
-                };
-            }
+        if matches!(proc_entry.status, ProcessStatus::Running)
+            && let Ok(Some(exit)) = proc_entry.child.try_wait()
+        {
+            proc_entry.status = ProcessStatus::Exited {
+                code: exit.code().unwrap_or(-1),
+            };
         }
 
-        let bytes = proc_entry
-            .output
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        let start = since_offset.min(bytes.len());
-        let chunk = String::from_utf8_lossy(&bytes[start..]).into_owned();
-        let next_offset = bytes.len();
+        let (bytes, next_offset) = proc_entry.output.lock().read_since(since_offset);
+        let chunk = String::from_utf8_lossy(&bytes).into_owned();
         Ok((proc_entry.status.clone(), chunk, next_offset))
     }
 
-    fn kill(&self, process_id: &ProcessId, _force: bool) -> Result<bool, ExecError> {
-        let mut table = self
-            .processes
-            .lock()
-            .map_err(|_| ExecError::Failed("process table lock poisoned".to_string()))?;
+    async fn kill(&self, process_id: &ProcessId, force: bool) -> Result<bool, ExecError> {
+        let mut table = self.processes.lock().await;
         let proc_entry = table
             .get_mut(&process_id.0)
             .ok_or_else(|| ExecError::ProcessNotFound(process_id.clone()))?;
 
-        if matches!(proc_entry.status, ProcessStatus::Running) {
-            let _ = proc_entry.child.kill();
-            let _ = proc_entry.child.wait();
+        if !matches!(proc_entry.status, ProcessStatus::Running) {
+            return Ok(false);
+        }
+
+        #[cfg(unix)]
+        if !force {
+            if let Some(os_pid) = proc_entry.child.id() {
+                let _ = Command::new("kill")
+                    .args(["-TERM", &os_pid.to_string()])
+                    .status()
+                    .await;
+                let _ = tokio::time::timeout(Duration::from_millis(200), proc_entry.child.wait())
+                    .await;
+            }
             proc_entry.status = ProcessStatus::Killed;
             return Ok(true);
         }
-        Ok(false)
+
+        #[cfg(not(unix))]
+        let _ = force;
+
+        let _ = proc_entry.child.kill().await;
+        proc_entry.status = ProcessStatus::Killed;
+        Ok(true)
     }
 }
 
@@ -455,8 +560,8 @@ mod tests {
         LocalExecEngine::new(permission, Arc::new(AtomicBool::new(false)))
     }
 
-    #[test]
-    fn sync_exec_captures_output_and_exit_code() {
+    #[tokio::test]
+    async fn sync_exec_captures_output_and_exit_code() {
         let engine = test_engine(PermissionLevel::TestMode);
         let out = engine
             .exec_sync(ExecRequest {
@@ -464,11 +569,30 @@ mod tests {
                 cwd: None,
                 timeout_secs: Some(10),
                 env: BTreeMap::new(),
+                use_pty: false,
             })
+            .await
             .expect("exec sync");
         assert_eq!(out.exit_code, 0);
         assert!(out.stdout.contains("deskmesh-ok"));
         assert!(!out.truncated);
+    }
+
+    #[tokio::test]
+    async fn pty_exec_captures_output() {
+        let engine = test_engine(PermissionLevel::TestMode);
+        let out = engine
+            .exec_sync(ExecRequest {
+                command: "echo pty-ok".to_string(),
+                cwd: None,
+                timeout_secs: Some(10),
+                env: BTreeMap::new(),
+                use_pty: true,
+            })
+            .await
+            .expect("exec pty");
+        assert_eq!(out.exit_code, 0);
+        assert!(out.stdout.contains("pty-ok"));
     }
 
     #[test]
@@ -482,6 +606,25 @@ mod tests {
     }
 
     #[test]
+    fn ring_log_buffer_bounds_memory_and_keeps_offsets() {
+        let mut ring = RingLogBuffer::new(128);
+        ring.push(&vec![b'x'; 100]);
+        let (first, off1) = ring.read_since(0);
+        assert_eq!(first.len(), 100);
+        assert_eq!(off1, 100);
+
+        ring.push(&vec![b'y'; 80]);
+        let (delta, off2) = ring.read_since(off1);
+        assert_eq!(delta.len(), 80);
+        assert_eq!(off2, 180);
+        assert!(delta.iter().all(|&b| b == b'y'));
+
+        let (all_retained, off3) = ring.read_since(0);
+        assert_eq!(all_retained.len(), 128);
+        assert_eq!(off3, 180);
+    }
+
+    #[test]
     fn permission_and_kill_switch_guard_commands() {
         assert!(check_command_allowed("echo hi", PermissionLevel::ReadOnly, false).is_err());
         assert!(check_command_allowed("rm -rf /", PermissionLevel::TestMode, false).is_err());
@@ -489,25 +632,28 @@ mod tests {
         assert!(check_command_allowed("echo hi", PermissionLevel::TestMode, false).is_ok());
     }
 
-    #[test]
-    fn sync_exec_enforces_timeout() {
+    #[tokio::test]
+    async fn sync_exec_enforces_timeout() {
         let engine = test_engine(PermissionLevel::TestMode);
         let cmd = if cfg!(windows) {
             "Start-Sleep -Seconds 5"
         } else {
             "sleep 5"
         };
-        let res = engine.exec_sync(ExecRequest {
-            command: cmd.to_string(),
-            cwd: None,
-            timeout_secs: Some(1),
-            env: BTreeMap::new(),
-        });
+        let res = engine
+            .exec_sync(ExecRequest {
+                command: cmd.to_string(),
+                cwd: None,
+                timeout_secs: Some(1),
+                env: BTreeMap::new(),
+                use_pty: false,
+            })
+            .await;
         assert!(matches!(res, Err(ExecError::TimedOut(1))));
     }
 
-    #[test]
-    fn background_process_start_poll_and_kill() {
+    #[tokio::test]
+    async fn background_process_start_poll_and_kill() {
         let engine = test_engine(PermissionLevel::TestMode);
         let cmd = if cfg!(windows) {
             "Write-Output 'line1'; Start-Sleep -Seconds 5"
@@ -520,23 +666,25 @@ mod tests {
                 cwd: None,
                 timeout_secs: None,
                 env: BTreeMap::new(),
+                use_pty: false,
             })
+            .await
             .expect("start background proc");
 
         let mut collected = String::new();
         let mut offset = 0;
         for _ in 0..25 {
-            let (_status, chunk, next) = engine.poll(&pid, offset).expect("poll");
+            let (_status, chunk, next) = engine.poll(&pid, offset).await.expect("poll");
             collected.push_str(&chunk);
             offset = next;
             if collected.contains("line1") {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(collected.contains("line1"));
-        assert!(engine.kill(&pid, true).expect("kill"));
-        let (status, _, _) = engine.poll(&pid, offset).expect("poll after kill");
+        assert!(engine.kill(&pid, true).await.expect("kill"));
+        let (status, _, _) = engine.poll(&pid, offset).await.expect("poll after kill");
         assert_eq!(status, ProcessStatus::Killed);
     }
 }

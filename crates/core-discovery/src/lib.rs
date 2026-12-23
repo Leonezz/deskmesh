@@ -1,9 +1,9 @@
+pub use deskmesh_protocol::DiscoveredPeer;
 use deskmesh_protocol::{Arch, NodeId, OsKind};
 use mdns_sd::{Receiver, ServiceDaemon, ServiceEvent, ServiceInfo};
-use serde::{Deserialize, Serialize};
+use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Mutex;
 use thiserror::Error;
 use tracing::{debug, warn};
 
@@ -28,18 +28,6 @@ pub enum DiscoveryError {
     Unavailable(String),
     #[error("invalid peer announcement: {0}")]
     InvalidAnnouncement(String),
-}
-
-/// A peer discovered on the LAN via mDNS or entered manually (e.g., Tailscale IP).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DiscoveredPeer {
-    pub id: NodeId,
-    pub name: String,
-    pub os: OsKind,
-    pub arch: Arch,
-    pub short_fingerprint: String,
-    pub protocol_version: String,
-    pub addr: SocketAddr,
 }
 
 /// Events emitted by a `DiscoveryBackend`.
@@ -217,23 +205,12 @@ impl DiscoveryBackend for MdnsDiscovery {
             .register(info)
             .map_err(|err| DiscoveryError::Unavailable(format!("failed to register mDNS: {err}")))?;
 
-        let mut guard = self
-            .registered_fullname
-            .lock()
-            .map_err(|_| DiscoveryError::Unavailable("mDNS state lock poisoned".to_string()))?;
-        *guard = Some(fullname);
+        *self.registered_fullname.lock() = Some(fullname);
         Ok(())
     }
 
     fn stop_advertising(&self) -> Result<(), DiscoveryError> {
-        let fullname = {
-            let mut guard = self
-                .registered_fullname
-                .lock()
-                .map_err(|_| DiscoveryError::Unavailable("mDNS state lock poisoned".to_string()))?;
-            guard.take()
-        };
-
+        let fullname = self.registered_fullname.lock().take();
         if let Some(name) = fullname {
             self.daemon.unregister(&name).map_err(|err| {
                 DiscoveryError::Unavailable(format!("failed to unregister mDNS: {err}"))
@@ -243,11 +220,7 @@ impl DiscoveryBackend for MdnsDiscovery {
     }
 
     fn poll_events(&self) -> Result<Vec<DiscoveryEvent>, DiscoveryError> {
-        let rx = self
-            .browse_rx
-            .lock()
-            .map_err(|_| DiscoveryError::Unavailable("mDNS receiver lock poisoned".to_string()))?;
-
+        let rx = self.browse_rx.lock();
         let mut events = Vec::new();
         while let Ok(event) = rx.try_recv() {
             match event {
@@ -285,7 +258,9 @@ impl DiscoveryBackend for MdnsDiscovery {
                     }
                 }
                 ServiceEvent::ServiceRemoved(_, fullname) => {
-                    events.push(DiscoveryEvent::PeerLost(instance_id_from_fullname(&fullname)));
+                    events.push(DiscoveryEvent::PeerLost(instance_id_from_fullname(
+                        &fullname,
+                    )));
                 }
                 _ => {}
             }
@@ -296,10 +271,8 @@ impl DiscoveryBackend for MdnsDiscovery {
 
 impl Drop for MdnsDiscovery {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.registered_fullname.lock() {
-            if let Some(name) = guard.take() {
-                let _ = self.daemon.unregister(&name);
-            }
+        if let Some(name) = self.registered_fullname.lock().take() {
+            let _ = self.daemon.unregister(&name);
         }
         let _ = self.daemon.shutdown();
     }
@@ -319,14 +292,8 @@ impl ManualDiscovery {
 
     /// Add or update a manually specified peer and enqueue a `PeerFound` event.
     pub fn add_peer(&self, peer: DiscoveredPeer) -> Result<(), DiscoveryError> {
-        let mut peers = self
-            .peers
-            .lock()
-            .map_err(|_| DiscoveryError::Unavailable("manual peer lock poisoned".to_string()))?;
-        let mut queue = self
-            .queue
-            .lock()
-            .map_err(|_| DiscoveryError::Unavailable("manual queue lock poisoned".to_string()))?;
+        let mut peers = self.peers.lock();
+        let mut queue = self.queue.lock();
 
         peers.insert(peer.id.as_str().to_string(), peer.clone());
         queue.push_back(DiscoveryEvent::PeerFound(peer));
@@ -335,14 +302,8 @@ impl ManualDiscovery {
 
     /// Remove a manually specified peer and enqueue a `PeerLost` event if present.
     pub fn remove_peer(&self, node_id: &NodeId) -> Result<(), DiscoveryError> {
-        let mut peers = self
-            .peers
-            .lock()
-            .map_err(|_| DiscoveryError::Unavailable("manual peer lock poisoned".to_string()))?;
-        let mut queue = self
-            .queue
-            .lock()
-            .map_err(|_| DiscoveryError::Unavailable("manual queue lock poisoned".to_string()))?;
+        let mut peers = self.peers.lock();
+        let mut queue = self.queue.lock();
 
         if peers.remove(node_id.as_str()).is_some() {
             queue.push_back(DiscoveryEvent::PeerLost(node_id.clone()));
@@ -352,11 +313,7 @@ impl ManualDiscovery {
 
     /// Return all currently registered manual peers.
     pub fn list_peers(&self) -> Result<Vec<DiscoveredPeer>, DiscoveryError> {
-        let peers = self
-            .peers
-            .lock()
-            .map_err(|_| DiscoveryError::Unavailable("manual peer lock poisoned".to_string()))?;
-        Ok(peers.values().cloned().collect())
+        Ok(self.peers.lock().values().cloned().collect())
     }
 }
 
@@ -370,11 +327,7 @@ impl DiscoveryBackend for ManualDiscovery {
     }
 
     fn poll_events(&self) -> Result<Vec<DiscoveryEvent>, DiscoveryError> {
-        let mut queue = self
-            .queue
-            .lock()
-            .map_err(|_| DiscoveryError::Unavailable("manual queue lock poisoned".to_string()))?;
-        Ok(queue.drain(..).collect())
+        Ok(self.queue.lock().drain(..).collect())
     }
 }
 

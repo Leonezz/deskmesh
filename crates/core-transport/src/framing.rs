@@ -1,6 +1,6 @@
 use crate::TransportError;
-use quinn::{RecvStream, SendStream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// ALPN protocol name for strict pinned-fingerprint mTLS control and file transfer streams.
 pub const ALPN_CONTROL: &[u8] = b"deskmesh/1";
@@ -31,25 +31,35 @@ impl StreamKind {
     }
 }
 
-/// Write a single `StreamKind` prefix byte to a newly opened QUIC stream.
-pub async fn write_stream_kind(send: &mut SendStream, kind: StreamKind) -> Result<(), TransportError> {
-    send.write_all(&[kind as u8])
+/// Write a single `StreamKind` prefix byte to a newly opened stream.
+pub async fn write_stream_kind<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    kind: StreamKind,
+) -> Result<(), TransportError> {
+    writer
+        .write_all(&[kind as u8])
         .await
         .map_err(|err| TransportError::Stream(format!("write stream prefix: {err}")))
 }
 
-/// Read and validate the leading `StreamKind` prefix byte of an incoming QUIC stream.
-pub async fn read_stream_kind(recv: &mut RecvStream) -> Result<StreamKind, TransportError> {
+/// Read and validate the leading `StreamKind` prefix byte of an incoming stream.
+pub async fn read_stream_kind<R: AsyncRead + Unpin>(
+    reader: &mut R,
+) -> Result<StreamKind, TransportError> {
     let mut prefix = [0u8; 1];
-    recv.read_exact(&mut prefix)
+    reader
+        .read_exact(&mut prefix)
         .await
         .map_err(|err| TransportError::Stream(format!("read stream prefix: {err}")))?;
     StreamKind::from_prefix(prefix[0]).ok_or(TransportError::UnknownStreamPrefix(prefix[0]))
 }
 
-/// Write a `u32` big-endian length-prefixed JSON frame to a QUIC stream.
-pub async fn write_frame<T: Serialize>(
-    send: &mut SendStream,
+/// Write a `u32` big-endian length-prefixed JSON frame to any async writer (QUIC or local IPC).
+///
+/// Intentionally unbuffered so callers (such as `FileTransfer`) can follow headers directly with
+/// raw binary bytes without risking read-ahead corruption.
+pub async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(
+    writer: &mut W,
     message: &T,
 ) -> Result<(), TransportError> {
     let payload = serde_json::to_vec(message)
@@ -62,19 +72,28 @@ pub async fn write_frame<T: Serialize>(
         )));
     }
     let len_bytes = (payload.len() as u32).to_be_bytes();
-    send.write_all(&len_bytes)
+    writer
+        .write_all(&len_bytes)
         .await
         .map_err(|err| TransportError::Stream(format!("write frame length: {err}")))?;
-    send.write_all(&payload)
+    writer
+        .write_all(&payload)
         .await
         .map_err(|err| TransportError::Stream(format!("write frame payload: {err}")))?;
+    writer
+        .flush()
+        .await
+        .map_err(|err| TransportError::Stream(format!("flush frame: {err}")))?;
     Ok(())
 }
 
-/// Read a `u32` big-endian length-prefixed JSON frame from a QUIC stream.
-pub async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T, TransportError> {
+/// Read a `u32` big-endian length-prefixed JSON frame from any async reader (QUIC or local IPC).
+pub async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(
+    reader: &mut R,
+) -> Result<T, TransportError> {
     let mut len_buf = [0u8; 4];
-    recv.read_exact(&mut len_buf)
+    reader
+        .read_exact(&mut len_buf)
         .await
         .map_err(|err| TransportError::Stream(format!("read frame length: {err}")))?;
     let len = u32::from_be_bytes(len_buf) as usize;
@@ -85,7 +104,8 @@ pub async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T,
     }
 
     let mut payload = vec![0u8; len];
-    recv.read_exact(&mut payload)
+    reader
+        .read_exact(&mut payload)
         .await
         .map_err(|err| TransportError::Stream(format!("read frame payload: {err}")))?;
     serde_json::from_slice(&payload)

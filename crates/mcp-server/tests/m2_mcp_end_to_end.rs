@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 struct InProcessBackend {
     controller: Arc<ControllerService>,
@@ -34,6 +35,7 @@ async fn mcp_end_to_end_push_exec_process_and_pull() {
             display_name: "e2e-node".to_string(),
             permission: PermissionLevel::TestMode,
             listen_port: 0,
+            ipc_path: dir.path().join("node.sock").to_string_lossy().into_owned(),
             enable_mdns: false,
             data_dir: dir.path().join("node"),
         })
@@ -41,9 +43,11 @@ async fn mcp_end_to_end_push_exec_process_and_pull() {
     );
     let pairing_code = node.open_pairing_code();
     let node_addr = format!("127.0.0.1:{}", node.local_addr().port());
+    let cancel = CancellationToken::new();
+    let node_cancel = cancel.clone();
     let node_task = {
         let n = node.clone();
-        tokio::spawn(async move { n.run().await })
+        tokio::spawn(async move { n.run(node_cancel).await })
     };
 
     let controller = Arc::new(
@@ -156,5 +160,6 @@ async fn mcp_end_to_end_push_exec_process_and_pull() {
     assert_eq!(std::fs::read(&pulled).unwrap(), b"hello from deskmesh mcp");
 
     node.shutdown();
+    cancel.cancel();
     let _ = node_task.await;
 }

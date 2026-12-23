@@ -1,25 +1,24 @@
 use deskmesh_protocol::{
-    ControlResponse, IpcRequest, IpcResponse, McpToolSpec, ObserveModeDto, PROTOCOL_VERSION,
-    UiActionDto,
+    ControlRequest, ControlResponse, IpcRequest, IpcResponse, McpToolSpec, ObserveMode,
+    PROTOCOL_VERSION, UiAction,
 };
 use deskmesh_transport::ipc_call;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    InitializeResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities, Tool,
-    ToolAnnotations,
+    CallToolResult, ContentBlock, Implementation, InitializeResult, ServerCapabilities, Tool,
 };
-use rmcp::service::RequestContext;
 use rmcp::transport::io::stdio;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
+use rmcp::{ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 /// Transport mode used to expose the unified DeskMesh MCP server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +100,170 @@ pub fn core_tool_specs() -> Vec<McpToolSpec> {
     ]
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ObserveModeArg {
+    Image,
+    Tree,
+    #[default]
+    TreeAndImage,
+}
+
+impl From<ObserveModeArg> for ObserveMode {
+    fn from(value: ObserveModeArg) -> Self {
+        match value {
+            ObserveModeArg::Image => Self::Image,
+            ObserveModeArg::Tree => Self::Tree,
+            ObserveModeArg::TreeAndImage => Self::TreeAndImage,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PushFileArgs {
+    /// Target node ID or display name.
+    pub node: String,
+    /// Local file path on the Controller machine.
+    pub local_path: String,
+    /// Destination path on the target node.
+    pub remote_path: String,
+    /// Whether to overwrite an existing destination file.
+    #[serde(default = "default_true")]
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PullFileArgs {
+    /// Target node ID or display name.
+    pub node: String,
+    /// Source file path on the target node.
+    pub remote_path: String,
+    /// Local destination path on the Controller machine.
+    pub local_path: String,
+    /// Whether to overwrite an existing local destination file.
+    #[serde(default = "default_true")]
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ExecCommandArgs {
+    /// Target node ID or display name.
+    pub node: String,
+    /// Shell command to execute.
+    pub command: String,
+    /// Optional working directory on the target node.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Optional timeout in seconds.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    /// Optional environment variables.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ProcessStartArgs {
+    /// Target node ID or display name.
+    pub node: String,
+    /// Shell command or executable to launch in the background.
+    pub command: String,
+    /// Optional working directory on the target node.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Optional environment variables.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ProcessPollArgs {
+    /// Target node ID or display name.
+    pub node: String,
+    /// Managed background process ID returned by `process_start`.
+    pub process_id: String,
+    /// Byte offset from which to read incremental output.
+    #[serde(default)]
+    pub since_offset: usize,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ProcessKillArgs {
+    /// Target node ID or display name.
+    pub node: String,
+    /// Managed background process ID returned by `process_start`.
+    pub process_id: String,
+    /// Send a forceful kill signal when `true`, or graceful termination when `false`.
+    #[serde(default = "default_true")]
+    pub force: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ScreenObserveArgs {
+    /// Target node ID or display name.
+    pub node: String,
+    /// Capture mode: `image`, `tree`, or `tree_and_image`.
+    #[serde(default)]
+    pub mode: ObserveModeArg,
+    /// Optional maximum screenshot width in pixels.
+    #[serde(default)]
+    pub max_width: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct UiActionArgs {
+    /// Target node ID or display name.
+    pub node: String,
+    /// Action kind: `click`, `type_text`, `hotkey`, or `drag`.
+    pub action: String,
+    /// Optional Set-of-Mark element ID for `click`.
+    #[serde(default)]
+    pub element_id: Option<u32>,
+    /// Optional normalized X coordinate `[0.0, 1.0]` for `click`.
+    #[serde(default)]
+    pub x: Option<f32>,
+    /// Optional normalized Y coordinate `[0.0, 1.0]` for `click`.
+    #[serde(default)]
+    pub y: Option<f32>,
+    /// UTF-8 text payload for `type_text`.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Use clipboard-safe paste injection for `type_text`.
+    #[serde(default = "default_true")]
+    pub use_clipboard: bool,
+    /// Key names for `hotkey` (e.g. `["ctrl", "v"]`).
+    #[serde(default)]
+    pub keys: Vec<String>,
+    /// Starting normalized X coordinate for `drag`.
+    #[serde(default)]
+    pub from_x: f32,
+    /// Starting normalized Y coordinate for `drag`.
+    #[serde(default)]
+    pub from_y: f32,
+    /// Target normalized X coordinate for `drag`.
+    #[serde(default)]
+    pub to_x: f32,
+    /// Target normalized Y coordinate for `drag`.
+    #[serde(default)]
+    pub to_y: f32,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RollbackSnapshotArgs {
+    /// Target node ID or display name.
+    pub node: String,
+    /// Hypervisor provider (`parallels`, `hyperv`, or `proxmox`).
+    pub provider: String,
+    /// VM name or numeric ID.
+    pub target: String,
+    /// Snapshot name or ID to restore.
+    pub snapshot: String,
+}
+
 /// Trait abstracting how `DeskMeshMcpServer` dispatches tool calls to the Controller.
 pub trait McpBackend: Send + Sync + 'static {
     fn execute<'a>(
@@ -143,294 +306,302 @@ impl McpBackend for IpcMcpBackend {
     }
 }
 
-/// Unified DeskMesh MCP server exposing all canonical tools via `rmcp`.
+fn ipc_response_to_tool_result(resp: IpcResponse) -> CallToolResult {
+    match resp {
+        IpcResponse::Error { code, message } => {
+            CallToolResult::error(vec![ContentBlock::text(format!("[{code}] {message}"))])
+        }
+        IpcResponse::Control {
+            response: ControlResponse::Error { code, message },
+        } => CallToolResult::error(vec![ContentBlock::text(format!("[{code}] {message}"))]),
+        other => {
+            let text =
+                serde_json::to_string_pretty(&other).unwrap_or_else(|_| format!("{other:?}"));
+            CallToolResult::success(vec![ContentBlock::text(text)])
+        }
+    }
+}
+
+/// Unified DeskMesh MCP server exposing all canonical tools via `rmcp` macros and `schemars`.
 #[derive(Clone)]
 pub struct DeskMeshMcpServer {
     backend: Arc<dyn McpBackend>,
+    tool_router: ToolRouter<Self>,
 }
 
 impl DeskMeshMcpServer {
     pub fn new(backend: Arc<dyn McpBackend>) -> Self {
-        Self { backend }
-    }
-
-    /// Build the JSON Schema definitions for all exposed MCP tools.
-    pub fn tool_definitions() -> Vec<Tool> {
-        let mk_tool = |spec: &McpToolSpec, schema: Value| -> Tool {
-            let map = schema.as_object().cloned().unwrap_or_default();
-            let mut tool = Tool::new(spec.name, spec.description, Arc::new(map));
-            tool.annotations = Some(ToolAnnotations::new().read_only(spec.read_only));
-            tool
-        };
-
-        core_tool_specs()
-            .iter()
-            .map(|spec| {
-                let schema = match spec.name {
-                    "list_nodes" => json!({
-                        "type": "object",
-                        "properties": {}
-                    }),
-                    "push_file" => json!({
-                        "type": "object",
-                        "properties": {
-                            "node": { "type": "string", "description": "Target node ID or name" },
-                            "local_path": { "type": "string" },
-                            "remote_path": { "type": "string" },
-                            "overwrite": { "type": "boolean", "default": true }
-                        },
-                        "required": ["node", "local_path", "remote_path"]
-                    }),
-                    "pull_file" => json!({
-                        "type": "object",
-                        "properties": {
-                            "node": { "type": "string" },
-                            "remote_path": { "type": "string" },
-                            "local_path": { "type": "string" },
-                            "overwrite": { "type": "boolean", "default": true }
-                        },
-                        "required": ["node", "remote_path", "local_path"]
-                    }),
-                    "exec_command" => json!({
-                        "type": "object",
-                        "properties": {
-                            "node": { "type": "string" },
-                            "command": { "type": "string" },
-                            "cwd": { "type": "string" },
-                            "timeout_secs": { "type": "integer", "minimum": 1 },
-                            "env": { "type": "object", "additionalProperties": { "type": "string" } }
-                        },
-                        "required": ["node", "command"]
-                    }),
-                    "process_start" => json!({
-                        "type": "object",
-                        "properties": {
-                            "node": { "type": "string" },
-                            "command": { "type": "string" },
-                            "cwd": { "type": "string" },
-                            "env": { "type": "object", "additionalProperties": { "type": "string" } }
-                        },
-                        "required": ["node", "command"]
-                    }),
-                    "process_poll" => json!({
-                        "type": "object",
-                        "properties": {
-                            "node": { "type": "string" },
-                            "process_id": { "type": "string" },
-                            "since_offset": { "type": "integer", "minimum": 0, "default": 0 }
-                        },
-                        "required": ["node", "process_id"]
-                    }),
-                    "process_kill" => json!({
-                        "type": "object",
-                        "properties": {
-                            "node": { "type": "string" },
-                            "process_id": { "type": "string" },
-                            "force": { "type": "boolean", "default": true }
-                        },
-                        "required": ["node", "process_id"]
-                    }),
-                    "screen_observe" => json!({
-                        "type": "object",
-                        "properties": {
-                            "node": { "type": "string" },
-                            "mode": { "type": "string", "enum": ["image", "tree", "tree_and_image"], "default": "tree_and_image" },
-                            "max_width": { "type": "integer", "minimum": 64 }
-                        },
-                        "required": ["node"]
-                    }),
-                    "ui_action" => json!({
-                        "type": "object",
-                        "properties": {
-                            "node": { "type": "string" },
-                            "action": { "type": "string", "enum": ["click", "type_text", "hotkey", "drag"] },
-                            "element_id": { "type": "integer" },
-                            "x": { "type": "number" },
-                            "y": { "type": "number" },
-                            "text": { "type": "string" },
-                            "use_clipboard": { "type": "boolean", "default": true },
-                            "keys": { "type": "array", "items": { "type": "string" } },
-                            "from_x": { "type": "number" },
-                            "from_y": { "type": "number" },
-                            "to_x": { "type": "number" },
-                            "to_y": { "type": "number" }
-                        },
-                        "required": ["node", "action"]
-                    }),
-                    "rollback_snapshot" => json!({
-                        "type": "object",
-                        "properties": {
-                            "node": { "type": "string" },
-                            "provider": { "type": "string", "enum": ["parallels", "hyperv", "proxmox"] },
-                            "target": { "type": "string", "description": "VM name or ID" },
-                            "snapshot": { "type": "string", "description": "Snapshot name or ID" }
-                        },
-                        "required": ["node", "provider", "target", "snapshot"]
-                    }),
-                    _ => json!({ "type": "object", "properties": {} }),
-                };
-                mk_tool(spec, schema)
-            })
-            .collect()
-    }
-
-    /// Execute a named MCP tool call directly (also used by end-to-end tests).
-    pub async fn dispatch_tool(
-        &self,
-        name: &str,
-        args: &serde_json::Map<String, Value>,
-    ) -> CallToolResult {
-        let req = match Self::build_ipc_request(name, args) {
-            Ok(r) => r,
-            Err(msg) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
-        };
-
-        let resp = self.backend.execute(req).await;
-        match resp {
-            IpcResponse::Error { code, message } => {
-                CallToolResult::error(vec![ContentBlock::text(format!("[{code}] {message}"))])
-            }
-            IpcResponse::Control {
-                response: ControlResponse::Error { code, message },
-            } => CallToolResult::error(vec![ContentBlock::text(format!("[{code}] {message}"))]),
-            other => {
-                let text = serde_json::to_string_pretty(&other)
-                    .unwrap_or_else(|_| format!("{other:?}"));
-                CallToolResult::success(vec![ContentBlock::text(text)])
-            }
+        Self {
+            backend,
+            tool_router: Self::tool_router(),
         }
     }
 
-    fn build_ipc_request(
+    /// Return the generated JSON Schema tool definitions from the `rmcp` router.
+    pub fn tool_definitions() -> Vec<Tool> {
+        Self::tool_router().list_all()
+    }
+
+    async fn call_backend(&self, request: IpcRequest) -> CallToolResult {
+        ipc_response_to_tool_result(self.backend.execute(request).await)
+    }
+
+    /// Execute a named MCP tool call directly using the same typed handlers exposed to `rmcp`.
+    pub async fn dispatch_tool(
+        &self,
         name: &str,
-        args: &serde_json::Map<String, Value>,
-    ) -> Result<IpcRequest, String> {
-        let req_str = |key: &str| -> Result<String, String> {
-            args.get(key)
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-                .ok_or_else(|| format!("missing required string argument '{key}'"))
-        };
-        let opt_str = |key: &str| -> Option<String> {
-            args.get(key).and_then(Value::as_str).map(ToOwned::to_owned)
-        };
-        let opt_env = || -> BTreeMap<String, String> {
-            args.get("env")
-                .and_then(Value::as_object)
-                .map(|m| {
-                    m.iter()
-                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                        .collect()
+        args: &serde_json::Map<String, serde_json::Value>,
+    ) -> CallToolResult {
+        fn parse<T: serde::de::DeserializeOwned>(
+            args: &serde_json::Map<String, serde_json::Value>,
+        ) -> Result<Parameters<T>, CallToolResult> {
+            serde_json::from_value(serde_json::Value::Object(args.clone()))
+                .map(Parameters)
+                .map_err(|err| {
+                    CallToolResult::error(vec![ContentBlock::text(format!(
+                        "failed to deserialize parameters: {err}"
+                    ))])
                 })
-                .unwrap_or_default()
-        };
+        }
 
         match name {
-            "list_nodes" => Ok(IpcRequest::ListNodes),
-            "push_file" => Ok(IpcRequest::PushFile {
-                node: req_str("node")?,
-                local_path: req_str("local_path")?,
-                remote_path: req_str("remote_path")?,
-                overwrite: args.get("overwrite").and_then(Value::as_bool).unwrap_or(true),
-            }),
-            "pull_file" => Ok(IpcRequest::PullFile {
-                node: req_str("node")?,
-                remote_path: req_str("remote_path")?,
-                local_path: req_str("local_path")?,
-                overwrite: args.get("overwrite").and_then(Value::as_bool).unwrap_or(true),
-            }),
-            "exec_command" => Ok(IpcRequest::ExecCommand {
-                node: req_str("node")?,
-                command: req_str("command")?,
-                cwd: opt_str("cwd"),
-                timeout_secs: args.get("timeout_secs").and_then(Value::as_u64),
-                env: opt_env(),
-            }),
-            "process_start" => Ok(IpcRequest::ProcessStart {
-                node: req_str("node")?,
-                command: req_str("command")?,
-                cwd: opt_str("cwd"),
-                env: opt_env(),
-            }),
-            "process_poll" => Ok(IpcRequest::ProcessPoll {
-                node: req_str("node")?,
-                process_id: req_str("process_id")?,
-                since_offset: args
-                    .get("since_offset")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize,
-            }),
-            "process_kill" => Ok(IpcRequest::ProcessKill {
-                node: req_str("node")?,
-                process_id: req_str("process_id")?,
-                force: args.get("force").and_then(Value::as_bool).unwrap_or(true),
-            }),
-            "screen_observe" => {
-                let mode = match args.get("mode").and_then(Value::as_str) {
-                    Some("image") => ObserveModeDto::Image,
-                    Some("tree") => ObserveModeDto::Tree,
-                    _ => ObserveModeDto::TreeAndImage,
-                };
-                Ok(IpcRequest::ScreenObserve {
-                    node: req_str("node")?,
-                    mode,
-                    max_width: args
-                        .get("max_width")
-                        .and_then(Value::as_u64)
-                        .map(|n| n as u32),
-                })
-            }
-            "ui_action" => {
-                let node = req_str("node")?;
-                let action_name = req_str("action")?;
-                let action = match action_name.as_str() {
-                    "click" => UiActionDto::Click {
-                        element_id: args
-                            .get("element_id")
-                            .and_then(Value::as_u64)
-                            .map(|v| v as u32),
-                        x: args.get("x").and_then(Value::as_f64).map(|v| v as f32),
-                        y: args.get("y").and_then(Value::as_f64).map(|v| v as f32),
-                    },
-                    "type_text" => UiActionDto::TypeText {
-                        text: req_str("text")?,
-                        use_clipboard: args
-                            .get("use_clipboard")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true),
-                    },
-                    "hotkey" => UiActionDto::Hotkey {
-                        keys: args
-                            .get("keys")
-                            .and_then(Value::as_array)
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
-                    },
-                    "drag" => UiActionDto::Drag {
-                        from_x: args.get("from_x").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                        from_y: args.get("from_y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                        to_x: args.get("to_x").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                        to_y: args.get("to_y").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                    },
-                    other => return Err(format!("unknown ui_action '{other}'")),
-                };
-                Ok(IpcRequest::UiAction { node, action })
-            }
-            "rollback_snapshot" => Ok(IpcRequest::RollbackSnapshot {
-                node: req_str("node")?,
-                provider: req_str("provider")?,
-                target: req_str("target")?,
-                snapshot: req_str("snapshot")?,
-            }),
-            other => Err(format!("unknown tool '{other}'")),
+            "list_nodes" => self.list_nodes().await,
+            "push_file" => match parse(args) {
+                Ok(p) => self.push_file(p).await,
+                Err(e) => e,
+            },
+            "pull_file" => match parse(args) {
+                Ok(p) => self.pull_file(p).await,
+                Err(e) => e,
+            },
+            "exec_command" => match parse(args) {
+                Ok(p) => self.exec_command(p).await,
+                Err(e) => e,
+            },
+            "process_start" => match parse(args) {
+                Ok(p) => self.process_start(p).await,
+                Err(e) => e,
+            },
+            "process_poll" => match parse(args) {
+                Ok(p) => self.process_poll(p).await,
+                Err(e) => e,
+            },
+            "process_kill" => match parse(args) {
+                Ok(p) => self.process_kill(p).await,
+                Err(e) => e,
+            },
+            "screen_observe" => match parse(args) {
+                Ok(p) => self.screen_observe(p).await,
+                Err(e) => e,
+            },
+            "ui_action" => match parse(args) {
+                Ok(p) => self.ui_action(p).await,
+                Err(e) => e,
+            },
+            "rollback_snapshot" => match parse(args) {
+                Ok(p) => self.rollback_snapshot(p).await,
+                Err(e) => e,
+            },
+            other => CallToolResult::error(vec![ContentBlock::text(format!(
+                "unknown tool '{other}'"
+            ))]),
         }
     }
 }
 
+#[tool_router]
+impl DeskMeshMcpServer {
+    #[tool(
+        name = "list_nodes",
+        description = "List paired and online DeskMesh nodes with OS, architecture, status, and permission tier.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_nodes(&self) -> CallToolResult {
+        self.call_backend(IpcRequest::ListNodes).await
+    }
+
+    #[tool(
+        name = "push_file",
+        description = "Stream a local file or archive directly to a target node over QUIC with SHA-256 verification.",
+        annotations(read_only_hint = false)
+    )]
+    async fn push_file(&self, Parameters(args): Parameters<PushFileArgs>) -> CallToolResult {
+        self.call_backend(IpcRequest::PushFile {
+            node: args.node,
+            local_path: args.local_path,
+            remote_path: args.remote_path,
+            overwrite: args.overwrite,
+        })
+        .await
+    }
+
+    #[tool(
+        name = "pull_file",
+        description = "Stream a log, artifact, or file from a target node back to local disk over QUIC.",
+        annotations(read_only_hint = true)
+    )]
+    async fn pull_file(&self, Parameters(args): Parameters<PullFileArgs>) -> CallToolResult {
+        self.call_backend(IpcRequest::PullFile {
+            node: args.node,
+            remote_path: args.remote_path,
+            local_path: args.local_path,
+            overwrite: args.overwrite,
+        })
+        .await
+    }
+
+    #[tool(
+        name = "exec_command",
+        description = "Execute a synchronous shell command with timeout, UTF-8 normalization, and output truncation.",
+        annotations(read_only_hint = false)
+    )]
+    async fn exec_command(&self, Parameters(args): Parameters<ExecCommandArgs>) -> CallToolResult {
+        self.call_backend(IpcRequest::ForwardControl {
+            node: args.node,
+            request: ControlRequest::ExecCommand {
+                command: args.command,
+                cwd: args.cwd,
+                timeout_secs: args.timeout_secs,
+                env: args.env,
+            },
+        })
+        .await
+    }
+
+    #[tool(
+        name = "process_start",
+        description = "Start a long-running task or GUI application in the background and return its process ID.",
+        annotations(read_only_hint = false)
+    )]
+    async fn process_start(&self, Parameters(args): Parameters<ProcessStartArgs>) -> CallToolResult {
+        self.call_backend(IpcRequest::ForwardControl {
+            node: args.node,
+            request: ControlRequest::ProcessStart {
+                command: args.command,
+                cwd: args.cwd,
+                env: args.env,
+            },
+        })
+        .await
+    }
+
+    #[tool(
+        name = "process_poll",
+        description = "Incrementally read stdout/stderr output and lifecycle status for a managed background process.",
+        annotations(read_only_hint = true)
+    )]
+    async fn process_poll(&self, Parameters(args): Parameters<ProcessPollArgs>) -> CallToolResult {
+        self.call_backend(IpcRequest::ForwardControl {
+            node: args.node,
+            request: ControlRequest::ProcessPoll {
+                process_id: args.process_id,
+                since_offset: args.since_offset,
+            },
+        })
+        .await
+    }
+
+    #[tool(
+        name = "process_kill",
+        description = "Terminate a managed background process on a target node.",
+        annotations(read_only_hint = false)
+    )]
+    async fn process_kill(&self, Parameters(args): Parameters<ProcessKillArgs>) -> CallToolResult {
+        self.call_backend(IpcRequest::ForwardControl {
+            node: args.node,
+            request: ControlRequest::ProcessKill {
+                process_id: args.process_id,
+                force: args.force,
+            },
+        })
+        .await
+    }
+
+    #[tool(
+        name = "screen_observe",
+        description = "Capture a compressed screenshot and/or accessibility UI element tree with Set-of-Mark IDs.",
+        annotations(read_only_hint = true)
+    )]
+    async fn screen_observe(
+        &self,
+        Parameters(args): Parameters<ScreenObserveArgs>,
+    ) -> CallToolResult {
+        self.call_backend(IpcRequest::ForwardControl {
+            node: args.node,
+            request: ControlRequest::ScreenObserve {
+                mode: args.mode.into(),
+                max_width: args.max_width,
+            },
+        })
+        .await
+    }
+
+    #[tool(
+        name = "ui_action",
+        description = "Perform clicks, clipboard-safe text input, hotkeys, or drags using element IDs or normalized coordinates.",
+        annotations(read_only_hint = false)
+    )]
+    async fn ui_action(&self, Parameters(args): Parameters<UiActionArgs>) -> CallToolResult {
+        let action = match args.action.as_str() {
+            "click" => UiAction::Click {
+                element_id: args.element_id,
+                x: args.x,
+                y: args.y,
+            },
+            "type_text" => match args.text {
+                Some(text) => UiAction::TypeText {
+                    text,
+                    use_clipboard: args.use_clipboard,
+                },
+                None => {
+                    return CallToolResult::error(vec![ContentBlock::text(
+                        "missing required string argument 'text' for ui_action=type_text",
+                    )]);
+                }
+            },
+            "hotkey" => UiAction::Hotkey { keys: args.keys },
+            "drag" => UiAction::Drag {
+                from_x: args.from_x,
+                from_y: args.from_y,
+                to_x: args.to_x,
+                to_y: args.to_y,
+            },
+            other => {
+                return CallToolResult::error(vec![ContentBlock::text(format!(
+                    "unknown ui_action '{other}'"
+                ))]);
+            }
+        };
+
+        self.call_backend(IpcRequest::ForwardControl {
+            node: args.node,
+            request: ControlRequest::UiAction { action },
+        })
+        .await
+    }
+
+    #[tool(
+        name = "rollback_snapshot",
+        description = "Roll back a test VM node to a clean snapshot via Parallels, Hyper-V, or Proxmox.",
+        annotations(read_only_hint = false)
+    )]
+    async fn rollback_snapshot(
+        &self,
+        Parameters(args): Parameters<RollbackSnapshotArgs>,
+    ) -> CallToolResult {
+        self.call_backend(IpcRequest::ForwardControl {
+            node: args.node,
+            request: ControlRequest::RollbackSnapshot {
+                provider: args.provider,
+                target: args.target,
+                snapshot: args.snapshot,
+            },
+        })
+        .await
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for DeskMeshMcpServer {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
@@ -438,24 +609,6 @@ impl ServerHandler for DeskMeshMcpServer {
             .with_instructions(
                 "Use push_file/pull_file for binaries and logs, exec_command/process_* for shell & lifecycle, and screen_observe/ui_action for GUI interaction.",
             )
-    }
-
-    async fn list_tools(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(Self::tool_definitions()))
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, McpError> {
-        let args = request.arguments.unwrap_or_default();
-        let result = self.dispatch_tool(request.name.as_ref(), &args).await;
-        Ok(CallToolResponse::Complete(result))
     }
 }
 
@@ -467,10 +620,11 @@ pub async fn serve_stdio(backend: Arc<dyn McpBackend>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Serve `DeskMeshMcpServer` over Streamable HTTP on `bind_addr`.
+/// Serve `DeskMeshMcpServer` over Streamable HTTP on `bind_addr` until cancelled.
 pub async fn serve_streamable_http(
     bind_addr: SocketAddr,
     backend: Arc<dyn McpBackend>,
+    cancel: CancellationToken,
 ) -> anyhow::Result<()> {
     let http_service = StreamableHttpService::new(
         move || Ok(DeskMeshMcpServer::new(backend.clone())),
@@ -482,53 +636,45 @@ pub async fn serve_streamable_http(
     tracing::info!(%bind_addr, "DeskMesh MCP Streamable HTTP server listening");
 
     loop {
-        let (stream, _) = listener.accept().await?;
-        let io = hyper_util::rt::TokioIo::new(stream);
-        let svc = http_service.clone();
-        tokio::spawn(async move {
-            let service = hyper_util::service::TowerToHyperService::new(svc);
-            let _ = hyper_util::server::conn::auto::Builder::new(
-                hyper_util::rt::TokioExecutor::new(),
-            )
-            .serve_connection(io, service)
-            .await;
-        });
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                break;
+            }
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                let io = hyper_util::rt::TokioIo::new(stream);
+                let svc = http_service.clone();
+                tokio::spawn(async move {
+                    let service = hyper_util::service::TowerToHyperService::new(svc);
+                    let _ = hyper_util::server::conn::auto::Builder::new(
+                        hyper_util::rt::TokioExecutor::new(),
+                    )
+                    .serve_connection(io, service)
+                    .await;
+                });
+            }
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use std::collections::BTreeSet;
 
     #[test]
-    fn core_tools_match_protocol_and_are_unique() {
+    fn core_tools_match_router_definitions_and_are_unique() {
         let specs = core_tool_specs();
-        let expected = [
-            "list_nodes",
-            "push_file",
-            "pull_file",
-            "exec_command",
-            "process_start",
-            "process_poll",
-            "process_kill",
-            "screen_observe",
-            "ui_action",
-            "rollback_snapshot",
-        ];
+        let expected: BTreeSet<&str> = specs.iter().map(|spec| spec.name).collect();
+        assert_eq!(expected.len(), specs.len());
 
-        assert_eq!(specs.len(), expected.len());
-        let names: BTreeSet<&str> = specs.iter().map(|spec| spec.name).collect();
-        assert_eq!(names.len(), expected.len());
-        for name in expected {
-            assert!(names.contains(name), "missing MCP tool spec: {name}");
-        }
-    }
-
-    #[test]
-    fn tool_definitions_expose_valid_schemas() {
         let defs = DeskMeshMcpServer::tool_definitions();
-        assert_eq!(defs.len(), core_tool_specs().len());
+        assert_eq!(defs.len(), specs.len());
+        let def_names: BTreeSet<&str> = defs.iter().map(|t| t.name.as_ref()).collect();
+        assert_eq!(def_names, expected);
+
         for tool in defs {
             assert_eq!(
                 tool.input_schema.get("type").and_then(Value::as_str),

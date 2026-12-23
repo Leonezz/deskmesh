@@ -1,5 +1,5 @@
 use crate::{CryptoError, Fingerprint};
-use deskmesh_protocol::NodeId;
+use deskmesh_protocol::{NodeId, atomic_write};
 use rcgen::{CertificateParams, KeyPair, PKCS_ED25519};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
@@ -86,8 +86,10 @@ impl NodeCertificate {
             .map_err(|err| CryptoError::Io(format!("create dir {}: {err}", dir.display())))?;
 
         let generated = Self::generate(node_id)?;
-        write_file_atomic(&cert_path, generated.cert_pem.as_bytes(), false)?;
-        write_file_atomic(&key_path, generated.key_pem.as_bytes(), true)?;
+        atomic_write(&cert_path, generated.cert_pem.as_bytes(), false)
+            .map_err(|err| CryptoError::Io(format!("write {}: {err}", cert_path.display())))?;
+        atomic_write(&key_path, generated.key_pem.as_bytes(), true)
+            .map_err(|err| CryptoError::Io(format!("write {}: {err}", key_path.display())))?;
         Ok(generated)
     }
 
@@ -101,24 +103,4 @@ impl NodeCertificate {
         PrivateKeyDer::from_pem_slice(self.key_pem.as_bytes())
             .map_err(|err| CryptoError::Certificate(format!("parse private key PEM: {err}")))
     }
-}
-
-fn write_file_atomic(path: &Path, bytes: &[u8], secret: bool) -> Result<(), CryptoError> {
-    let tmp_path = path.with_extension("tmp");
-    fs::write(&tmp_path, bytes)
-        .map_err(|err| CryptoError::Io(format!("write {}: {err}", tmp_path.display())))?;
-
-    #[cfg(unix)]
-    if secret {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
-            .map_err(|err| CryptoError::Io(format!("chmod {}: {err}", tmp_path.display())))?;
-    }
-
-    #[cfg(not(unix))]
-    let _ = secret;
-
-    fs::rename(&tmp_path, path)
-        .map_err(|err| CryptoError::Io(format!("rename to {}: {err}", path.display())))?;
-    Ok(())
 }

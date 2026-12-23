@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::time::{SystemTime, UNIX_EPOCH};
+use subtle::ConstantTimeEq;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -67,6 +68,17 @@ pub struct PairComplete {
     pub accepted: bool,
     pub mac_b: Vec<u8>,
     pub error: Option<String>,
+}
+
+/// Tagged envelope unifying all messages exchanged on `deskmesh-pair/1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "frame", rename_all = "snake_case")]
+pub enum PairingFrame {
+    Init(PairInit),
+    Challenge(PairChallenge),
+    Confirm(PairConfirm),
+    Complete(PairComplete),
+    Error { reason: String },
 }
 
 /// One-time 6-digit pairing ticket held on the Node side.
@@ -257,7 +269,8 @@ impl ControllerPairer {
         let expected = self
             .expected_mac_b
             .ok_or_else(|| CryptoError::PairingFailed("challenge step not completed".to_string()))?;
-        if expected != complete.mac_b {
+        let mac_ok: bool = expected.as_slice().ct_eq(complete.mac_b.as_slice()).into();
+        if !mac_ok {
             return Err(CryptoError::PairingFailed(
                 "node confirmation MAC mismatch".to_string(),
             ));

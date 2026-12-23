@@ -1369,6 +1369,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "darling"
+version = "0.24.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed17f5901b6630b993ca003def43f2f8ef4014fc13b047b57aad617ff32bc2ec"
+dependencies = [
+ "darling_core",
+ "darling_macro",
+]
+
+[[package]]
+name = "darling_core"
+version = "0.24.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6837e2cf7485aaae18f86181d2f0e9a7ed297a025e220aeabf63fdebd3a2ddff"
+dependencies = [
+ "ident_case",
+ "proc-macro2",
+ "quote",
+ "strsim",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "darling_macro"
+version = "0.24.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ac7135c3ef02b2f7833bbeb1be5ba7f966dcde8a87c6b87f65a778d71a02785"
+dependencies = [
+ "darling_core",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "data-encoding"
 version = "2.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1452,11 +1486,14 @@ dependencies = [
  "deskmesh-discovery",
  "deskmesh-protocol",
  "deskmesh-transport",
+ "parking_lot",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -1467,6 +1504,7 @@ dependencies = [
  "deskmesh-protocol",
  "hex",
  "hmac 0.13.0",
+ "parking_lot",
  "rand 0.9.5",
  "rcgen",
  "rustls-pki-types",
@@ -1474,6 +1512,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "spake2",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -1501,6 +1540,7 @@ version = "0.1.0"
 dependencies = [
  "deskmesh-protocol",
  "mdns-sd",
+ "parking_lot",
  "serde",
  "thiserror 2.0.21",
  "tracing",
@@ -1510,23 +1550,29 @@ dependencies = [
 name = "deskmesh-exec"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "deskmesh-protocol",
+ "parking_lot",
  "portable-pty",
  "serde",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
 name = "deskmesh-gui"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "async-trait",
+ "base64 0.23.1",
  "deskmesh-protocol",
  "image",
+ "parking_lot",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -1546,6 +1592,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -1553,6 +1600,7 @@ dependencies = [
 name = "deskmesh-node"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "deskmesh-controller",
  "deskmesh-crypto",
  "deskmesh-discovery",
@@ -1560,10 +1608,12 @@ dependencies = [
  "deskmesh-gui",
  "deskmesh-protocol",
  "deskmesh-transport",
+ "parking_lot",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -1571,8 +1621,10 @@ dependencies = [
 name = "deskmesh-protocol"
 version = "0.1.0"
 dependencies = [
+ "directories",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -1580,9 +1632,11 @@ dependencies = [
 name = "deskmesh-transport"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "deskmesh-crypto",
  "deskmesh-protocol",
  "hex",
+ "parking_lot",
  "quinn",
  "rustls",
  "rustls-pki-types",
@@ -1592,6 +1646,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -1616,6 +1671,15 @@ dependencies = [
  "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
+]
+
+[[package]]
+name = "directories"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16f5094c54661b38d03bd7e50df373292118db60b585c08a411c6d840017fe7d"
+dependencies = [
+ "dirs-sys 0.5.0",
 ]
 
 [[package]]
@@ -3770,6 +3834,12 @@ name = "icu_segmenter_data"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
+
+[[package]]
+name = "ident_case"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "idna"
@@ -6259,6 +6329,7 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "rand 0.10.5",
+ "rmcp-macros",
  "schemars",
  "serde",
  "serde_json",
@@ -6272,6 +6343,19 @@ dependencies = [
  "unicode-general-category",
  "unicode-normalization",
  "uuid",
+]
+
+[[package]]
+name = "rmcp-macros"
+version = "3.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "80492819308ea886d698c5a48eef8a717dbf54e8532ee02a81f904ed6cadae64"
+dependencies = [
+ "darling",
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 3.0.10",
 ]
 
 [[package]]

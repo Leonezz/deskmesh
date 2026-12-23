@@ -4,30 +4,77 @@ use crate::framing::{
 };
 use crate::tls::{build_client_config, build_server_config, extract_alpn, extract_peer_fingerprint};
 use crate::transfer::{handle_incoming_file_transfer, pull_file_stream, push_file_stream};
-use crate::TransportError;
+use crate::{TransportConfig, TransportError};
+use async_trait::async_trait;
 use deskmesh_crypto::{
-    ControllerPairer, NodeCertificate, NodePairer, PairChallenge, PairComplete, PairConfirm,
-    PairInit, PairingTicket, PeerIdentity, TrustStore, TrustedPeer, unix_now_secs,
+    ControllerPairer, NodeCertificate, NodePairer, PairingFrame, PairingTicket, PeerIdentity,
+    TrustStore, TrustedPeer, unix_now_secs,
 };
 use deskmesh_protocol::{
-    ControlRequest, ControlResponse, FileTransferAck, NodeInfo, PairingCode, PermissionLevel,
+    ControlRequest, ControlResponse, FileTransferAck, NodeInfo, PairingCode, TransferDirection,
 };
-use quinn::{Connection, Endpoint, VarInt};
+use parking_lot::Mutex;
+use quinn::{Connection, Endpoint, IdleTimeout, VarInt};
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::RwLock;
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 const CLOSE_OK: u32 = 0;
 const CLOSE_FORBIDDEN: u32 = 403;
 const CLOSE_PAIRING_ERROR: u32 = 401;
+const MAX_CONCURRENT_STREAMS_PER_CONN: usize = 64;
 
-/// Callback invoked by `QuicNodeServer` for control RPCs other than `Ping` and `GetNodeInfo`.
-pub type ControlHandler =
-    Arc<dyn Fn(ControlRequest) -> ControlResponse + Send + Sync + 'static>;
+fn build_quinn_transport_config(
+    cfg: &TransportConfig,
+) -> Result<Arc<quinn::TransportConfig>, TransportError> {
+    let mut transport = quinn::TransportConfig::default();
+    if cfg.keepalive_secs > 0 {
+        transport.keep_alive_interval(Some(Duration::from_secs(cfg.keepalive_secs)));
+    }
+    if cfg.idle_timeout_secs > 0 {
+        let timeout = IdleTimeout::try_from(Duration::from_secs(cfg.idle_timeout_secs))
+            .map_err(|err| TransportError::Bind(format!("invalid idle timeout: {err}")))?;
+        transport.max_idle_timeout(Some(timeout));
+    }
+    Ok(Arc::new(transport))
+}
+
+/// Application-layer RPC and file-transfer authorization handler plugged into `QuicNodeServer`.
+///
+/// Keeping policy and dispatch behind this trait keeps `deskmesh-transport` purely focused on
+/// framing, mTLS, multiplexing, and backpressure.
+#[async_trait]
+pub trait NodeRequestHandler: Send + Sync + 'static {
+    async fn handle_control(&self, req: ControlRequest) -> ControlResponse;
+
+    async fn authorize_file_transfer(
+        &self,
+        _direction: TransferDirection,
+        _remote_path: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+struct UnconfiguredHandler;
+
+#[async_trait]
+impl NodeRequestHandler for UnconfiguredHandler {
+    async fn handle_control(&self, req: ControlRequest) -> ControlResponse {
+        match req {
+            ControlRequest::Ping => ControlResponse::Pong,
+            _ => ControlResponse::Error {
+                code: "not_implemented".to_string(),
+                message: "node request handler not configured".to_string(),
+            },
+        }
+    }
+}
 
 /// Single-port QUIC server running on a DeskMesh Node.
 ///
@@ -36,73 +83,45 @@ pub type ControlHandler =
 pub struct QuicNodeServer {
     endpoint: Endpoint,
     local_addr: SocketAddr,
-    node_info: Arc<RwLock<NodeInfo>>,
     node_identity: PeerIdentity,
-    trust_store: Arc<RwLock<Box<dyn TrustStore>>>,
-    verifier_store: Arc<dyn TrustStore>,
+    trust_store: Arc<dyn TrustStore>,
     pairing_ticket: Arc<Mutex<Option<PairingTicket>>>,
     pairing_enabled: Arc<AtomicBool>,
-    kill_switch_flag: Arc<AtomicBool>,
-    handler: ControlHandler,
+    handler: Arc<dyn NodeRequestHandler>,
 }
 
 impl QuicNodeServer {
-    /// Bind a new `QuicNodeServer` to `bind_addr` (pass `127.0.0.1:0` in tests).
+    /// Bind a new `QuicNodeServer` using `config` and a single shared `TrustStore`.
     pub fn bind(
-        bind_addr: SocketAddr,
+        config: &TransportConfig,
         cert: &NodeCertificate,
-        node_info: NodeInfo,
-        trust_store: Arc<RwLock<Box<dyn TrustStore>>>,
-        verifier_store: Arc<dyn TrustStore>,
+        node_identity: PeerIdentity,
+        trust_store: Arc<dyn TrustStore>,
     ) -> Result<Self, TransportError> {
         let pairing_enabled = Arc::new(AtomicBool::new(false));
-        let server_config = build_server_config(cert, verifier_store.clone(), pairing_enabled.clone())?;
-        let endpoint = Endpoint::server(server_config, bind_addr)
+        let mut server_config =
+            build_server_config(cert, trust_store.clone(), pairing_enabled.clone())?;
+        server_config.transport_config(build_quinn_transport_config(config)?);
+
+        let endpoint = Endpoint::server(server_config, config.bind_addr)
             .map_err(|err| TransportError::Bind(err.to_string()))?;
         let local_addr = endpoint
             .local_addr()
             .map_err(|err| TransportError::Bind(err.to_string()))?;
 
-        let node_identity = PeerIdentity {
-            node_id: node_info.id.clone(),
-            display_name: node_info.name.clone(),
-            fingerprint: cert.fingerprint.clone(),
-            os: node_info.os,
-            arch: node_info.arch,
-        };
-
-        let handler: ControlHandler = Arc::new(|_| ControlResponse::Error {
-            code: "not_implemented".to_string(),
-            message: "request handler not wired in M1".to_string(),
-        });
-
         Ok(Self {
             endpoint,
             local_addr,
-            node_info: Arc::new(RwLock::new(node_info)),
             node_identity,
             trust_store,
-            verifier_store,
             pairing_ticket: Arc::new(Mutex::new(None)),
             pairing_enabled,
-            kill_switch_flag: Arc::new(AtomicBool::new(false)),
-            handler,
+            handler: Arc::new(UnconfiguredHandler),
         })
     }
 
-    /// Share an external atomic kill-switch flag (e.g. from `NodeService::kill_switch`).
-    pub fn with_kill_switch_flag(mut self, flag: Arc<AtomicBool>) -> Self {
-        self.kill_switch_flag = flag;
-        self
-    }
-
-    /// Update the live `PermissionLevel` advertised and enforced by this server.
-    pub async fn set_permission(&self, level: PermissionLevel) {
-        self.node_info.write().await.permission = level;
-    }
-
-    /// Replace the fallback handler for control RPC requests.
-    pub fn with_handler(mut self, handler: ControlHandler) -> Self {
+    /// Install the application-layer `NodeRequestHandler`.
+    pub fn with_handler(mut self, handler: Arc<dyn NodeRequestHandler>) -> Self {
         self.handler = handler;
         self
     }
@@ -114,18 +133,29 @@ impl QuicNodeServer {
 
     /// Activate a one-time 6-digit pairing ticket, allowing `deskmesh-pair/1` handshakes.
     pub fn set_pairing_ticket(&self, ticket: PairingTicket) {
-        if let Ok(mut guard) = self.pairing_ticket.lock() {
-            *guard = Some(ticket);
-            self.pairing_enabled.store(true, Ordering::SeqCst);
+        let mut guard = self.pairing_ticket.lock();
+        *guard = Some(ticket);
+        self.pairing_enabled.store(true, Ordering::SeqCst);
+    }
+
+    /// Return the currently active pairing code and expiration timestamp, if any.
+    pub fn active_pairing_ticket(&self, now_unix_secs: u64) -> Option<(PairingCode, u64)> {
+        let mut guard = self.pairing_ticket.lock();
+        if let Some(ticket) = guard.as_ref() {
+            if ticket.is_active(now_unix_secs) {
+                return Some((ticket.code.clone(), ticket.expires_at_unix_secs));
+            }
+            *guard = None;
+            self.pairing_enabled.store(false, Ordering::SeqCst);
         }
+        None
     }
 
     /// Disable any active pairing ticket so untrusted clients are rejected during TLS handshake.
     pub fn clear_pairing_ticket(&self) {
-        if let Ok(mut guard) = self.pairing_ticket.lock() {
-            *guard = None;
-            self.pairing_enabled.store(false, Ordering::SeqCst);
-        }
+        let mut guard = self.pairing_ticket.lock();
+        *guard = None;
+        self.pairing_enabled.store(false, Ordering::SeqCst);
     }
 
     /// Gracefully shut down the QUIC endpoint.
@@ -133,16 +163,26 @@ impl QuicNodeServer {
         self.endpoint.close(VarInt::from_u32(CLOSE_OK), b"shutdown");
     }
 
-    /// Accept incoming connections until the endpoint is closed.
-    pub async fn run(&self) {
-        while let Some(incoming) = self.endpoint.accept().await {
-            let node_info = self.node_info.clone();
+    /// Accept incoming connections until cancelled or the endpoint is closed.
+    pub async fn run(&self, cancel: CancellationToken) {
+        loop {
+            let incoming = tokio::select! {
+                _ = cancel.cancelled() => {
+                    self.close();
+                    break;
+                }
+                next = self.endpoint.accept() => {
+                    match next {
+                        Some(inc) => inc,
+                        None => break,
+                    }
+                }
+            };
+
             let node_identity = self.node_identity.clone();
             let trust_store = self.trust_store.clone();
-            let verifier_store = self.verifier_store.clone();
             let pairing_ticket = self.pairing_ticket.clone();
             let pairing_enabled = self.pairing_enabled.clone();
-            let kill_switch_flag = self.kill_switch_flag.clone();
             let handler = self.handler.clone();
 
             tokio::spawn(async move {
@@ -176,13 +216,13 @@ impl QuicNodeServer {
                         .await;
                     }
                     Some(ALPN_CONTROL) => {
-                        let trusted = verifier_store.contains(&peer_fp).unwrap_or(false);
+                        let trusted = trust_store.contains(&peer_fp).unwrap_or(false);
                         if !trusted {
                             warn!(fp = %peer_fp.short(), "rejecting untrusted peer on control ALPN");
                             conn.close(VarInt::from_u32(CLOSE_FORBIDDEN), b"untrusted peer");
                             return;
                         }
-                        handle_control_connection(conn, node_info, kill_switch_flag, handler).await;
+                        handle_control_connection(conn, handler).await;
                     }
                     other => {
                         warn!(alpn = ?other, "closing connection with unknown ALPN");
@@ -194,11 +234,16 @@ impl QuicNodeServer {
     }
 }
 
+async fn send_pairing_error(send: &mut quinn::SendStream, reason: String) {
+    let _ = write_frame(send, &PairingFrame::Error { reason }).await;
+    let _ = send.finish();
+}
+
 async fn handle_pairing_connection(
     conn: Connection,
     actual_controller_fp: deskmesh_crypto::Fingerprint,
     node_identity: PeerIdentity,
-    trust_store: Arc<RwLock<Box<dyn TrustStore>>>,
+    trust_store: Arc<dyn TrustStore>,
     pairing_ticket: Arc<Mutex<Option<PairingTicket>>>,
     pairing_enabled: Arc<AtomicBool>,
 ) {
@@ -211,12 +256,20 @@ async fn handle_pairing_connection(
     };
 
     if !matches!(read_stream_kind(&mut recv).await, Ok(StreamKind::Pairing)) {
-        conn.close(VarInt::from_u32(CLOSE_PAIRING_ERROR), b"expected pairing stream");
+        conn.close(
+            VarInt::from_u32(CLOSE_PAIRING_ERROR),
+            b"expected pairing stream",
+        );
         return;
     }
 
-    let init: PairInit = match read_frame(&mut recv).await {
-        Ok(msg) => msg,
+    let init = match read_frame::<_, PairingFrame>(&mut recv).await {
+        Ok(PairingFrame::Init(msg)) => msg,
+        Ok(other) => {
+            send_pairing_error(&mut send, format!("expected PairInit, got {other:?}")).await;
+            conn.close(VarInt::from_u32(CLOSE_PAIRING_ERROR), b"unexpected frame");
+            return;
+        }
         Err(err) => {
             warn!(error = %err, "invalid PairInit frame");
             conn.close(VarInt::from_u32(CLOSE_PAIRING_ERROR), b"invalid PairInit");
@@ -226,13 +279,7 @@ async fn handle_pairing_connection(
 
     let now = unix_now_secs();
     let respond_result = {
-        let mut guard = match pairing_ticket.lock() {
-            Ok(g) => g,
-            Err(_) => {
-                conn.close(VarInt::from_u32(CLOSE_PAIRING_ERROR), b"ticket lock error");
-                return;
-            }
-        };
+        let mut guard = pairing_ticket.lock();
         match guard.as_mut() {
             Some(ticket) => {
                 let res = NodePairer::respond(
@@ -257,48 +304,36 @@ async fn handle_pairing_connection(
     let (pairer, challenge) = match respond_result {
         Ok(pair) => pair,
         Err(err) => {
-            let _ = write_frame(
-                &mut send,
-                &PairComplete {
-                    accepted: false,
-                    mac_b: Vec::new(),
-                    error: Some(err.to_string()),
-                },
-            )
-            .await;
-            let _ = send.finish();
+            send_pairing_error(&mut send, err.to_string()).await;
+            let _ = send.stopped().await;
             conn.close(VarInt::from_u32(CLOSE_PAIRING_ERROR), b"pairing rejected");
             return;
         }
     };
 
-    if write_frame(&mut send, &challenge).await.is_err() {
+    if write_frame(&mut send, &PairingFrame::Challenge(challenge))
+        .await
+        .is_err()
+    {
         return;
     }
 
-    let confirm: PairConfirm = match read_frame(&mut recv).await {
-        Ok(msg) => msg,
-        Err(_) => return,
+    let confirm = match read_frame::<_, PairingFrame>(&mut recv).await {
+        Ok(PairingFrame::Confirm(msg)) => msg,
+        _ => return,
     };
 
     match pairer.verify_confirm(confirm) {
         Ok((complete, trusted_peer)) => {
-            if let Err(err) = trust_store.write().await.save_peer(trusted_peer.clone()) {
+            if let Err(err) = trust_store.save_peer(trusted_peer.clone()) {
                 warn!(error = %err, "failed to persist newly paired peer");
-                let _ = write_frame(
-                    &mut send,
-                    &PairComplete {
-                        accepted: false,
-                        mac_b: Vec::new(),
-                        error: Some(err.to_string()),
-                    },
-                )
-                .await;
-                let _ = send.finish();
+                send_pairing_error(&mut send, err.to_string()).await;
+                let _ = send.stopped().await;
                 return;
             }
 
-            if let Ok(mut guard) = pairing_ticket.lock() {
+            {
+                let mut guard = pairing_ticket.lock();
                 if let Some(ticket) = guard.as_mut() {
                     ticket.mark_used();
                 }
@@ -306,7 +341,7 @@ async fn handle_pairing_connection(
                 pairing_enabled.store(false, Ordering::SeqCst);
             }
 
-            let _ = write_frame(&mut send, &complete).await;
+            let _ = write_frame(&mut send, &PairingFrame::Complete(complete)).await;
             let _ = send.finish();
             let _ = send.stopped().await;
             info!(
@@ -317,82 +352,58 @@ async fn handle_pairing_connection(
             conn.close(VarInt::from_u32(CLOSE_OK), b"paired");
         }
         Err(err) => {
-            let _ = write_frame(
-                &mut send,
-                &PairComplete {
-                    accepted: false,
-                    mac_b: Vec::new(),
-                    error: Some(err.to_string()),
-                },
-            )
-            .await;
-            let _ = send.finish();
+            send_pairing_error(&mut send, err.to_string()).await;
             let _ = send.stopped().await;
             conn.close(VarInt::from_u32(CLOSE_PAIRING_ERROR), b"bad confirmation");
         }
     }
 }
 
-async fn handle_control_connection(
-    conn: Connection,
-    node_info: Arc<RwLock<NodeInfo>>,
-    kill_switch_flag: Arc<AtomicBool>,
-    handler: ControlHandler,
-) {
+async fn handle_control_connection(conn: Connection, handler: Arc<dyn NodeRequestHandler>) {
+    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_STREAMS_PER_CONN));
+
     loop {
         let (mut send, mut recv) = match conn.accept_bi().await {
             Ok(streams) => streams,
             Err(_) => break,
         };
 
-        let kind = match read_stream_kind(&mut recv).await {
-            Ok(kind) => kind,
-            Err(_) => continue,
+        let Ok(permit) = semaphore.clone().acquire_owned().await else {
+            break;
         };
+        let handler = handler.clone();
+        let conn_for_stream = conn.clone();
 
-        match kind {
-            StreamKind::Control => {
-                let req: ControlRequest = match read_frame(&mut recv).await {
-                    Ok(msg) => msg,
-                    Err(err) => {
-                        warn!(error = %err, "failed to decode control request");
-                        continue;
-                    }
-                };
+        tokio::spawn(async move {
+            let _permit = permit;
+            let kind = match read_stream_kind(&mut recv).await {
+                Ok(kind) => kind,
+                Err(_) => return,
+            };
 
-                let response = match req {
-                    ControlRequest::Ping => ControlResponse::Pong,
-                    ControlRequest::GetNodeInfo => ControlResponse::NodeInfo {
-                        info: node_info.read().await.clone(),
-                    },
-                    ControlRequest::SetPermission { level } => {
-                        node_info.write().await.permission = level;
-                        ControlResponse::Ack
-                    }
-                    ControlRequest::TriggerKillSwitch => {
-                        kill_switch_flag.store(true, Ordering::SeqCst);
-                        ControlResponse::Ack
-                    }
-                    ControlRequest::ResetKillSwitch => {
-                        kill_switch_flag.store(false, Ordering::SeqCst);
-                        ControlResponse::Ack
-                    }
-                    other => handler(other),
-                };
+            match kind {
+                StreamKind::Control => {
+                    let req: ControlRequest = match read_frame(&mut recv).await {
+                        Ok(msg) => msg,
+                        Err(err) => {
+                            warn!(error = %err, "failed to decode control request");
+                            return;
+                        }
+                    };
 
-                let _ = write_frame(&mut send, &response).await;
-                let _ = send.finish();
+                    let response = handler.handle_control(req).await;
+                    let _ = write_frame(&mut send, &response).await;
+                    let _ = send.finish();
+                }
+                StreamKind::FileTransfer => {
+                    handle_incoming_file_transfer(&mut send, &mut recv, handler.as_ref()).await;
+                }
+                StreamKind::Pairing => {
+                    conn_for_stream
+                        .close(VarInt::from_u32(CLOSE_FORBIDDEN), b"unexpected pairing stream");
+                }
             }
-            StreamKind::FileTransfer => {
-                let perm = node_info.read().await.permission;
-                let stopped = kill_switch_flag.load(Ordering::SeqCst);
-                handle_incoming_file_transfer(&mut send, &mut recv, perm, stopped).await;
-            }
-            StreamKind::Pairing => {
-                conn.close(VarInt::from_u32(CLOSE_FORBIDDEN), b"unexpected pairing stream");
-                break;
-            }
-        }
+        });
     }
 }
 
@@ -410,6 +421,11 @@ impl ControlSession {
 
     pub fn remote_address(&self) -> SocketAddr {
         self.connection.remote_address()
+    }
+
+    /// Return `true` if the underlying QUIC connection has not closed yet.
+    pub fn is_open(&self) -> bool {
+        self.connection.close_reason().is_none()
     }
 
     /// Send a single `ControlRequest` over a fresh multiplexed QUIC stream and await its response.
@@ -448,12 +464,20 @@ impl ControlSession {
         }
     }
 
-    /// Periodically send `Ping` heartbeats until the connection drops or `shutdown` triggers.
-    pub async fn heartbeat_loop(&self, interval: Duration) -> Result<(), TransportError> {
+    /// Periodically send `Ping` heartbeats until cancelled or the connection drops.
+    pub async fn heartbeat_loop(
+        &self,
+        interval: Duration,
+        cancel: CancellationToken,
+    ) -> Result<(), TransportError> {
         let mut ticker = tokio::time::interval(interval);
         loop {
-            ticker.tick().await;
-            self.ping().await?;
+            tokio::select! {
+                _ = cancel.cancelled() => return Ok(()),
+                _ = ticker.tick() => {
+                    self.ping().await?;
+                }
+            }
         }
     }
 
@@ -482,25 +506,59 @@ impl ControlSession {
     }
 }
 
-/// QUIC client helpers used by the DeskMesh Controller.
-pub struct QuicControllerClient;
+/// Reusable QUIC client endpoint supporting both IPv4 and IPv6 targets across multiple peers.
+pub struct QuicClient {
+    cert: NodeCertificate,
+    transport_config: Arc<quinn::TransportConfig>,
+    v4_endpoint: Mutex<Option<Endpoint>>,
+    v6_endpoint: Mutex<Option<Endpoint>>,
+}
 
-impl QuicControllerClient {
+impl QuicClient {
+    pub fn new(cert: NodeCertificate, config: &TransportConfig) -> Result<Self, TransportError> {
+        Ok(Self {
+            cert,
+            transport_config: build_quinn_transport_config(config)?,
+            v4_endpoint: Mutex::new(None),
+            v6_endpoint: Mutex::new(None),
+        })
+    }
+
+    pub fn with_defaults(cert: NodeCertificate) -> Result<Self, TransportError> {
+        Self::new(cert, &TransportConfig::default())
+    }
+
+    fn endpoint_for(&self, addr: SocketAddr) -> Result<Endpoint, TransportError> {
+        let (slot, bind_addr) = if addr.is_ipv6() {
+            (&self.v6_endpoint, "[::]:0")
+        } else {
+            (&self.v4_endpoint, "0.0.0.0:0")
+        };
+
+        let mut guard = slot.lock();
+        if let Some(ep) = guard.as_ref() {
+            return Ok(ep.clone());
+        }
+        let parsed: SocketAddr = bind_addr.parse().expect("valid ephemeral bind addr");
+        let ep = Endpoint::client(parsed).map_err(|err| TransportError::Bind(err.to_string()))?;
+        *guard = Some(ep.clone());
+        Ok(ep)
+    }
+
     /// Pair with a Node over `deskmesh-pair/1` using its 6-digit SPAKE2 code.
     pub async fn pair_with_node(
+        &self,
         addr: SocketAddr,
         code: &PairingCode,
-        controller_cert: &NodeCertificate,
         controller_identity: &PeerIdentity,
-        trust_store: &mut dyn TrustStore,
+        trust_store: &dyn TrustStore,
     ) -> Result<TrustedPeer, TransportError> {
-        let mut endpoint = Endpoint::client("0.0.0.0:0".parse().expect("valid client bind"))
-            .map_err(|err| TransportError::Bind(err.to_string()))?;
-        let client_config = build_client_config(controller_cert, None, ALPN_PAIRING)?;
-        endpoint.set_default_client_config(client_config);
+        let endpoint = self.endpoint_for(addr)?;
+        let mut client_config = build_client_config(&self.cert, None, ALPN_PAIRING)?;
+        client_config.transport_config(self.transport_config.clone());
 
         let conn = endpoint
-            .connect(addr, "deskmesh.local")
+            .connect_with(client_config, addr, "deskmesh.local")
             .map_err(|err| TransportError::Connect(err.to_string()))?
             .await
             .map_err(|err| TransportError::Connect(err.to_string()))?;
@@ -513,16 +571,33 @@ impl QuicControllerClient {
 
         let (mut pairer, init) = ControllerPairer::start(code, controller_identity);
         write_stream_kind(&mut send, StreamKind::Pairing).await?;
-        write_frame(&mut send, &init).await?;
+        write_frame(&mut send, &PairingFrame::Init(init)).await?;
 
-        let challenge: PairChallenge = read_frame(&mut recv).await?;
+        let challenge = match read_frame::<_, PairingFrame>(&mut recv).await? {
+            PairingFrame::Challenge(msg) => msg,
+            PairingFrame::Error { reason } => return Err(TransportError::Pairing(reason)),
+            other => {
+                return Err(TransportError::Pairing(format!(
+                    "expected PairChallenge, got {other:?}"
+                )));
+            }
+        };
+
         let confirm = pairer
             .handle_challenge(challenge, &actual_node_fp)
             .map_err(|err| TransportError::Pairing(err.to_string()))?;
-        write_frame(&mut send, &confirm).await?;
+        write_frame(&mut send, &PairingFrame::Confirm(confirm)).await?;
         let _ = send.finish();
 
-        let complete: PairComplete = read_frame(&mut recv).await?;
+        let complete = match read_frame::<_, PairingFrame>(&mut recv).await? {
+            PairingFrame::Complete(msg) => msg,
+            PairingFrame::Error { reason } => return Err(TransportError::Pairing(reason)),
+            other => {
+                return Err(TransportError::Pairing(format!(
+                    "expected PairComplete, got {other:?}"
+                )));
+            }
+        };
         let trusted_node = pairer
             .verify_complete(complete)
             .map_err(|err| TransportError::Pairing(err.to_string()))?;
@@ -532,23 +607,21 @@ impl QuicControllerClient {
             .map_err(|err| TransportError::Pairing(format!("persist peer: {err}")))?;
 
         conn.close(VarInt::from_u32(CLOSE_OK), b"paired");
-        endpoint.wait_idle().await;
         Ok(trusted_node)
     }
 
     /// Connect to an already-paired Node using strict pinned-fingerprint mTLS (`deskmesh/1`).
     pub async fn connect_trusted(
+        &self,
         addr: SocketAddr,
-        controller_cert: &NodeCertificate,
         trust_store: Arc<dyn TrustStore>,
     ) -> Result<ControlSession, TransportError> {
-        let mut endpoint = Endpoint::client("0.0.0.0:0".parse().expect("valid client bind"))
-            .map_err(|err| TransportError::Bind(err.to_string()))?;
-        let client_config = build_client_config(controller_cert, Some(trust_store), ALPN_CONTROL)?;
-        endpoint.set_default_client_config(client_config);
+        let endpoint = self.endpoint_for(addr)?;
+        let mut client_config = build_client_config(&self.cert, Some(trust_store), ALPN_CONTROL)?;
+        client_config.transport_config(self.transport_config.clone());
 
         let conn = endpoint
-            .connect(addr, "deskmesh.local")
+            .connect_with(client_config, addr, "deskmesh.local")
             .map_err(|err| TransportError::Connect(err.to_string()))?
             .await
             .map_err(|err| TransportError::Connect(err.to_string()))?;
@@ -562,8 +635,8 @@ impl QuicControllerClient {
 
     /// Connect with exponential backoff retries until connected or `max_attempts` is exhausted.
     pub async fn connect_with_reconnect(
+        &self,
         addr: SocketAddr,
-        controller_cert: &NodeCertificate,
         trust_store: Arc<dyn TrustStore>,
         max_attempts: usize,
         initial_backoff: Duration,
@@ -571,7 +644,7 @@ impl QuicControllerClient {
         let mut delay = initial_backoff;
         let mut last_err = None;
         for attempt in 0..max_attempts.max(1) {
-            match Self::connect_trusted(addr, controller_cert, trust_store.clone()).await {
+            match self.connect_trusted(addr, trust_store.clone()).await {
                 Ok(session) => return Ok(session),
                 Err(err) => {
                     last_err = Some(err);
@@ -582,6 +655,23 @@ impl QuicControllerClient {
                 }
             }
         }
-        Err(last_err.unwrap_or_else(|| TransportError::Disconnected("no attempts made".to_string())))
+        Err(last_err
+            .unwrap_or_else(|| TransportError::Disconnected("no attempts made".to_string())))
+    }
+
+    /// Close all underlying client endpoints.
+    pub fn close(&self) {
+        if let Some(ep) = self.v4_endpoint.lock().take() {
+            ep.close(VarInt::from_u32(CLOSE_OK), b"shutdown");
+        }
+        if let Some(ep) = self.v6_endpoint.lock().take() {
+            ep.close(VarInt::from_u32(CLOSE_OK), b"shutdown");
+        }
+    }
+}
+
+impl Drop for QuicClient {
+    fn drop(&mut self) {
+        self.close();
     }
 }

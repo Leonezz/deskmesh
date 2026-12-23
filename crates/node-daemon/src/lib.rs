@@ -1,43 +1,41 @@
 pub mod snapshot;
 pub mod worker;
 
+use async_trait::async_trait;
 use deskmesh_crypto::{
-    FileTrustStore, NodeCertificate, PairingTicket, TrustStore, generate_pairing_code,
-    unix_now_secs,
+    FileTrustStore, NodeCertificate, PairingTicket, PeerIdentity, TrustStore,
+    generate_pairing_code, unix_now_secs,
 };
 use deskmesh_discovery::{DiscoveredPeer, DiscoveryBackend, MdnsDiscovery};
-use deskmesh_exec::{ExecEngine, ExecRequest, LocalExecEngine, ProcessId, ProcessStatus};
-use deskmesh_gui::{
-    GuardedGuiEngine, GuiEngine, LocalGuiEngine, NormalizedRect, ObserveMode, UiAction,
-};
+use deskmesh_exec::{ExecEngine, ExecRequest, LocalExecEngine, ProcessId};
+use deskmesh_gui::{GuardedGuiEngine, GuiEngine, LocalGuiEngine, check_platform_environment};
 use deskmesh_protocol::{
-    Arch, ControlRequest, ControlResponse, NodeId, NodeInfo, NodeStatus, NormalizedRectDto,
-    ObserveModeDto, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel, ProcessStatusDto,
-    ScreenObservationDto, UiActionDto, UiElementDto,
+    Arch, ControlRequest, ControlResponse, DeskMeshPaths, NodeId, NodeInfo, NodeIpcRequest,
+    NodeIpcResponse, NodeStatus, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel,
+    TransferDirection,
 };
-use deskmesh_transport::QuicNodeServer;
+use deskmesh_transport::{
+    NodeRequestHandler, QuicNodeServer, TransportConfig, default_node_ipc_path, serve_ipc,
+};
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use thiserror::Error;
-use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 pub use snapshot::{
-    HyperVProvider, ParallelsProvider, ProxmoxProvider, SnapshotError, SnapshotManager,
-    SnapshotProvider,
+    HyperVProvider, ParallelsProvider, ProxmoxProvider, SnapshotCommandSpec, SnapshotError,
+    SnapshotManager, SnapshotProvider,
 };
 pub use worker::{DelegatedGuiEngine, WorkerRequest, WorkerResponse, run_desktop_worker};
 
-/// Expand `~/.deskmesh/...` to the current user's home directory.
+/// Default data directory for Node identity and `trusted_peers.json`.
 pub fn default_node_data_dir() -> PathBuf {
-    let base = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."));
-    base.join(".deskmesh").join("node")
+    DeskMeshPaths::node_data_dir()
 }
 
 /// Errors produced by `NodeService`.
@@ -56,6 +54,7 @@ pub struct NodeConfig {
     pub display_name: String,
     pub permission: PermissionLevel,
     pub listen_port: u16,
+    pub ipc_path: String,
     pub enable_mdns: bool,
     pub data_dir: PathBuf,
 }
@@ -67,6 +66,7 @@ impl Default for NodeConfig {
             display_name: "deskmesh-node".to_string(),
             permission: PermissionLevel::TestMode,
             listen_port: deskmesh_discovery::DEFAULT_QUIC_PORT,
+            ipc_path: default_node_ipc_path(),
             enable_mdns: true,
             data_dir: default_node_data_dir(),
         }
@@ -101,27 +101,31 @@ impl KillSwitch {
     }
 }
 
-/// Skeleton runtime holding Node configuration and emergency stop state.
+/// Single source of truth for local Node authorization policy (`PermissionLevel` + `KillSwitch`).
 #[derive(Debug, Clone)]
-pub struct NodeRuntime {
-    config: NodeConfig,
+pub struct NodePolicyState {
+    permission: Arc<RwLock<PermissionLevel>>,
     kill_switch: KillSwitch,
 }
 
-impl NodeRuntime {
-    pub fn new(config: NodeConfig) -> Self {
+impl NodePolicyState {
+    pub fn new(permission: PermissionLevel, kill_switch: KillSwitch) -> Self {
         Self {
-            config,
-            kill_switch: KillSwitch::new(),
+            permission: Arc::new(RwLock::new(permission)),
+            kill_switch,
         }
     }
 
-    pub fn config(&self) -> &NodeConfig {
-        &self.config
+    pub fn permission(&self) -> PermissionLevel {
+        *self.permission.read()
     }
 
-    pub fn set_permission(&mut self, level: PermissionLevel) {
-        self.config.permission = level;
+    pub fn permission_handle(&self) -> Arc<RwLock<PermissionLevel>> {
+        self.permission.clone()
+    }
+
+    pub fn set_permission(&self, level: PermissionLevel) {
+        *self.permission.write() = level;
     }
 
     pub fn kill_switch(&self) -> &KillSwitch {
@@ -129,13 +133,201 @@ impl NodeRuntime {
     }
 }
 
-/// Live Node daemon combining Ed25519 identity, `FileTrustStore`, `QuicNodeServer`, and mDNS.
+struct NodeRpcHandler {
+    node_id: NodeId,
+    display_name: String,
+    local_addr: SocketAddr,
+    policy: NodePolicyState,
+    exec: Arc<LocalExecEngine>,
+    gui: Arc<GuardedGuiEngine>,
+    snapshots: Arc<SnapshotManager>,
+}
+
+impl NodeRpcHandler {
+    fn current_node_info(&self) -> NodeInfo {
+        NodeInfo {
+            id: self.node_id.clone(),
+            name: self.display_name.clone(),
+            os: OsKind::current(),
+            arch: Arch::current(),
+            status: if self.policy.kill_switch().is_triggered() {
+                NodeStatus::Paused
+            } else {
+                NodeStatus::Online
+            },
+            permission: self.policy.permission(),
+            resolution: None,
+            address: Some(self.local_addr.to_string()),
+        }
+    }
+}
+
+#[async_trait]
+impl NodeRequestHandler for NodeRpcHandler {
+    async fn handle_control(&self, req: ControlRequest) -> ControlResponse {
+        match req {
+            ControlRequest::Ping => ControlResponse::Pong,
+            ControlRequest::GetNodeInfo => ControlResponse::NodeInfo {
+                info: self.current_node_info(),
+            },
+            ControlRequest::TriggerKillSwitch => {
+                self.policy.kill_switch().trigger();
+                ControlResponse::Ack
+            }
+            ControlRequest::ResetKillSwitch => {
+                self.policy.kill_switch().reset();
+                ControlResponse::Ack
+            }
+            other if self.policy.kill_switch().is_triggered() => {
+                let _ = other;
+                ControlResponse::Error {
+                    code: "kill_switch_active".to_string(),
+                    message: "kill switch is active; remote operations are suspended".to_string(),
+                }
+            }
+            ControlRequest::ExecCommand {
+                command,
+                cwd,
+                timeout_secs,
+                env,
+            } => match self
+                .exec
+                .exec_sync(ExecRequest {
+                    command,
+                    cwd,
+                    timeout_secs,
+                    env,
+                    use_pty: false,
+                })
+                .await
+            {
+                Ok(out) => ControlResponse::CommandResult {
+                    exit_code: out.exit_code,
+                    stdout: out.stdout,
+                    stderr: out.stderr,
+                    truncated: out.truncated,
+                },
+                Err(err) => ControlResponse::Error {
+                    code: "exec_error".to_string(),
+                    message: err.to_string(),
+                },
+            },
+            ControlRequest::ProcessStart { command, cwd, env } => match self
+                .exec
+                .start(ExecRequest {
+                    command,
+                    cwd,
+                    timeout_secs: None,
+                    env,
+                    use_pty: false,
+                })
+                .await
+            {
+                Ok(pid) => ControlResponse::ProcessStarted {
+                    process_id: pid.to_string(),
+                    status: deskmesh_protocol::ProcessStatus::Running,
+                },
+                Err(err) => ControlResponse::Error {
+                    code: "process_start_error".to_string(),
+                    message: err.to_string(),
+                },
+            },
+            ControlRequest::ProcessPoll {
+                process_id,
+                since_offset,
+            } => match self
+                .exec
+                .poll(&ProcessId(process_id.clone()), since_offset)
+                .await
+            {
+                Ok((status, output_chunk, next_offset)) => ControlResponse::ProcessPolled {
+                    process_id,
+                    status,
+                    output_chunk,
+                    next_offset,
+                },
+                Err(err) => ControlResponse::Error {
+                    code: "process_poll_error".to_string(),
+                    message: err.to_string(),
+                },
+            },
+            ControlRequest::ProcessKill { process_id, force } => match self
+                .exec
+                .kill(&ProcessId(process_id.clone()), force)
+                .await
+            {
+                Ok(terminated) => ControlResponse::ProcessKilled {
+                    process_id,
+                    terminated,
+                },
+                Err(err) => ControlResponse::Error {
+                    code: "process_kill_error".to_string(),
+                    message: err.to_string(),
+                },
+            },
+            ControlRequest::ScreenObserve { mode, max_width } => {
+                match self.gui.observe(mode, max_width).await {
+                    Ok(observation) => ControlResponse::Observation { observation },
+                    Err(err) => ControlResponse::Error {
+                        code: "gui_observe_error".to_string(),
+                        message: err.to_string(),
+                    },
+                }
+            }
+            ControlRequest::UiAction { action } => match self.gui.perform(action).await {
+                Ok(()) => ControlResponse::UiActionDone {
+                    ok: true,
+                    message: None,
+                },
+                Err(err) => ControlResponse::Error {
+                    code: "gui_action_error".to_string(),
+                    message: err.to_string(),
+                },
+            },
+            ControlRequest::RollbackSnapshot {
+                provider,
+                target,
+                snapshot,
+            } => match self.snapshots.rollback(&provider, &target, &snapshot).await {
+                Ok(output) => ControlResponse::SnapshotRolledBack {
+                    provider,
+                    target,
+                    snapshot,
+                    output,
+                },
+                Err(err) => ControlResponse::Error {
+                    code: "snapshot_error".to_string(),
+                    message: err.to_string(),
+                },
+            },
+        }
+    }
+
+    async fn authorize_file_transfer(
+        &self,
+        direction: TransferDirection,
+        _remote_path: &str,
+    ) -> Result<(), String> {
+        if self.policy.kill_switch().is_triggered() {
+            return Err("emergency stop active; file transfer suspended".to_string());
+        }
+        if direction == TransferDirection::Push
+            && self.policy.permission() == PermissionLevel::ReadOnly
+        {
+            return Err("permission denied: ReadOnly node cannot accept push_file".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Live Node daemon combining Ed25519 identity, single `FileTrustStore`, `QuicNodeServer`,
+/// unified `NodePolicyState`, local management IPC, and mDNS.
 pub struct NodeService {
     config: NodeConfig,
     cert: NodeCertificate,
-    trust_store: FileTrustStore,
+    trust_store: Arc<FileTrustStore>,
     server: Arc<QuicNodeServer>,
-    kill_switch: KillSwitch,
+    policy: NodePolicyState,
     mdns: Option<MdnsDiscovery>,
 }
 
@@ -153,223 +345,56 @@ impl NodeService {
         let cert = NodeCertificate::load_or_generate(&config.data_dir, &config.node_id)
             .map_err(|err| NodeError::Crypto(err.to_string()))?;
         let trust_path = config.data_dir.join("trusted_peers.json");
-        let trust_store = FileTrustStore::load(trust_path)
-            .map_err(|err| NodeError::Crypto(err.to_string()))?;
+        let trust_store = Arc::new(
+            FileTrustStore::load(trust_path).map_err(|err| NodeError::Crypto(err.to_string()))?,
+        );
 
         let bind_addr: SocketAddr = format!("0.0.0.0:{}", config.listen_port)
             .parse()
             .expect("valid bind address");
 
-        let info = NodeInfo {
-            id: config.node_id.clone(),
-            name: config.display_name.clone(),
+        let node_identity = PeerIdentity {
+            node_id: config.node_id.clone(),
+            display_name: config.display_name.clone(),
+            fingerprint: cert.fingerprint.clone(),
             os: OsKind::current(),
             arch: Arch::current(),
-            status: NodeStatus::Online,
-            permission: config.permission,
-            resolution: None,
-            address: Some(bind_addr.to_string()),
         };
 
-        let writer_store: Arc<RwLock<Box<dyn TrustStore>>> =
-            Arc::new(RwLock::new(Box::new(trust_store.clone())));
-        let verifier_store: Arc<dyn TrustStore> = Arc::new(trust_store.clone());
-
-        let kill_switch = KillSwitch::new();
-        let exec_engine = Arc::new(LocalExecEngine::new(
-            config.permission,
-            kill_switch.flag(),
+        let policy = NodePolicyState::new(config.permission, KillSwitch::new());
+        let exec = Arc::new(LocalExecEngine::with_shared_permission(
+            policy.permission_handle(),
+            policy.kill_switch().flag(),
         ));
-        let gui_engine = Arc::new(GuardedGuiEngine::new(
+        let gui = Arc::new(GuardedGuiEngine::with_shared_permission(
             gui_backend,
-            config.permission,
-            kill_switch.flag(),
+            policy.permission_handle(),
+            policy.kill_switch().flag(),
         ));
-        let snapshot_mgr = Arc::new(SnapshotManager::new(
-            config.permission,
-            kill_switch.flag(),
+        let snapshots = Arc::new(SnapshotManager::with_shared_permission(
+            policy.permission_handle(),
+            policy.kill_switch().flag(),
         ));
-        let exec_handler = exec_engine.clone();
-        let gui_handler = gui_engine.clone();
-        let snapshot_handler = snapshot_mgr.clone();
-        let control_handler = Arc::new(move |req: ControlRequest| match req {
-            ControlRequest::ExecCommand {
-                command,
-                cwd,
-                timeout_secs,
-                env,
-            } => match exec_handler.exec_sync(ExecRequest {
-                command,
-                cwd,
-                timeout_secs,
-                env,
-            }) {
-                Ok(out) => ControlResponse::CommandResult {
-                    exit_code: out.exit_code,
-                    stdout: out.stdout,
-                    stderr: out.stderr,
-                    truncated: out.truncated,
-                },
-                Err(err) => ControlResponse::Error {
-                    code: "exec_error".to_string(),
-                    message: err.to_string(),
-                },
-            },
-            ControlRequest::ProcessStart { command, cwd, env } => {
-                match exec_handler.start(ExecRequest {
-                    command,
-                    cwd,
-                    timeout_secs: None,
-                    env,
-                }) {
-                    Ok(pid) => ControlResponse::ProcessStarted {
-                        process_id: pid.to_string(),
-                        status: ProcessStatusDto::Running,
-                    },
-                    Err(err) => ControlResponse::Error {
-                        code: "process_start_error".to_string(),
-                        message: err.to_string(),
-                    },
-                }
-            }
-            ControlRequest::ProcessPoll {
-                process_id,
-                since_offset,
-            } => match exec_handler.poll(&ProcessId(process_id.clone()), since_offset) {
-                Ok((status, output_chunk, next_offset)) => ControlResponse::ProcessPolled {
-                    process_id,
-                    status: match status {
-                        ProcessStatus::Running => ProcessStatusDto::Running,
-                        ProcessStatus::Exited { code } => ProcessStatusDto::Exited { code },
-                        ProcessStatus::Killed => ProcessStatusDto::Killed,
-                    },
-                    output_chunk,
-                    next_offset,
-                },
-                Err(err) => ControlResponse::Error {
-                    code: "process_poll_error".to_string(),
-                    message: err.to_string(),
-                },
-            },
-            ControlRequest::ProcessKill { process_id, force } => {
-                match exec_handler.kill(&ProcessId(process_id.clone()), force) {
-                    Ok(terminated) => ControlResponse::ProcessKilled {
-                        process_id,
-                        terminated,
-                    },
-                    Err(err) => ControlResponse::Error {
-                        code: "process_kill_error".to_string(),
-                        message: err.to_string(),
-                    },
-                }
-            }
-            ControlRequest::ScreenObserve { mode, max_width } => {
-                let obs_mode = match mode {
-                    ObserveModeDto::Image => ObserveMode::Image,
-                    ObserveModeDto::Tree => ObserveMode::Tree,
-                    ObserveModeDto::TreeAndImage => ObserveMode::TreeAndImage,
-                };
-                match gui_handler.observe(obs_mode, max_width) {
-                    Ok(obs) => ControlResponse::Observation {
-                        observation: ScreenObservationDto {
-                            width: obs.width,
-                            height: obs.height,
-                            image_base64: obs.image_base64,
-                            elements: obs
-                                .elements
-                                .into_iter()
-                                .map(|e| UiElementDto {
-                                    id: e.id,
-                                    role: e.role,
-                                    label: e.label,
-                                    rect: NormalizedRectDto {
-                                        x: e.rect.x,
-                                        y: e.rect.y,
-                                        width: e.rect.width,
-                                        height: e.rect.height,
-                                    },
-                                    enabled: e.enabled,
-                                })
-                                .collect(),
-                            fallback_to_vision: obs.fallback_to_vision,
-                        },
-                    },
-                    Err(err) => ControlResponse::Error {
-                        code: "gui_observe_error".to_string(),
-                        message: err.to_string(),
-                    },
-                }
-            }
-            ControlRequest::UiAction { action } => {
-                let mapped = match action {
-                    UiActionDto::Click { element_id, x, y } => {
-                        UiAction::Click { element_id, x, y }
-                    }
-                    UiActionDto::TypeText {
-                        text,
-                        use_clipboard,
-                    } => UiAction::TypeText {
-                        text,
-                        use_clipboard,
-                    },
-                    UiActionDto::Hotkey { keys } => UiAction::Hotkey { keys },
-                    UiActionDto::Drag {
-                        from_x,
-                        from_y,
-                        to_x,
-                        to_y,
-                    } => UiAction::Drag {
-                        from_x,
-                        from_y,
-                        to_x,
-                        to_y,
-                    },
-                };
-                let _ = NormalizedRect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 0.0,
-                    height: 0.0,
-                };
-                match gui_handler.perform(mapped) {
-                    Ok(()) => ControlResponse::UiActionDone {
-                        ok: true,
-                        message: None,
-                    },
-                    Err(err) => ControlResponse::Error {
-                        code: "gui_action_error".to_string(),
-                        message: err.to_string(),
-                    },
-                }
-            }
-            ControlRequest::RollbackSnapshot {
-                provider,
-                target,
-                snapshot,
-            } => match snapshot_handler.rollback(&provider, &target, &snapshot) {
-                Ok(output) => ControlResponse::SnapshotRolledBack {
-                    provider,
-                    target,
-                    snapshot,
-                    output,
-                },
-                Err(err) => ControlResponse::Error {
-                    code: "snapshot_error".to_string(),
-                    message: err.to_string(),
-                },
-            },
-            other => ControlResponse::Error {
-                code: "not_implemented".to_string(),
-                message: format!("control request not yet wired: {other:?}"),
-            },
-        });
 
-        let server = Arc::new(
-            QuicNodeServer::bind(bind_addr, &cert, info.clone(), writer_store, verifier_store)
-                .map_err(|err| NodeError::Transport(err.to_string()))?
-                .with_kill_switch_flag(kill_switch.flag())
-                .with_handler(control_handler),
-        );
+        let transport_cfg = TransportConfig {
+            bind_addr,
+            ..TransportConfig::default()
+        };
+        let bound_server =
+            QuicNodeServer::bind(&transport_cfg, &cert, node_identity, trust_store.clone())
+                .map_err(|err| NodeError::Transport(err.to_string()))?;
+        let local_addr = bound_server.local_addr();
+
+        let handler: Arc<dyn NodeRequestHandler> = Arc::new(NodeRpcHandler {
+            node_id: config.node_id.clone(),
+            display_name: config.display_name.clone(),
+            local_addr,
+            policy: policy.clone(),
+            exec,
+            gui,
+            snapshots,
+        });
+        let server = Arc::new(bound_server.with_handler(handler));
 
         let mdns = if config.enable_mdns {
             match MdnsDiscovery::new() {
@@ -381,7 +406,7 @@ impl NodeService {
                         arch: Arch::current(),
                         short_fingerprint: cert.fingerprint.short().to_string(),
                         protocol_version: PROTOCOL_VERSION.to_string(),
-                        addr: server.local_addr(),
+                        addr: local_addr,
                     };
                     if let Err(err) = discovery.advertise(&announced) {
                         warn!(error = %err, "mDNS advertise failed; continuing without multicast");
@@ -402,7 +427,7 @@ impl NodeService {
             cert,
             trust_store,
             server,
-            kill_switch,
+            policy,
             mdns,
         })
     }
@@ -420,29 +445,117 @@ impl NodeService {
     }
 
     pub fn trust_store(&self) -> &FileTrustStore {
-        &self.trust_store
+        self.trust_store.as_ref()
     }
 
     pub fn kill_switch(&self) -> &KillSwitch {
-        &self.kill_switch
+        self.policy.kill_switch()
+    }
+
+    pub fn permission(&self) -> PermissionLevel {
+        self.policy.permission()
+    }
+
+    /// Update the local permission tier atomically across RPC, exec, GUI, snapshots, and transfers.
+    pub fn set_permission(&self, level: PermissionLevel) {
+        self.policy.set_permission(level);
+        info!(node_id = %self.config.node_id, permission = level.label(), "updated local node permission");
     }
 
     pub fn server(&self) -> Arc<QuicNodeServer> {
         self.server.clone()
     }
 
+    pub fn current_node_info(&self) -> NodeInfo {
+        NodeInfo {
+            id: self.config.node_id.clone(),
+            name: self.config.display_name.clone(),
+            os: OsKind::current(),
+            arch: Arch::current(),
+            status: if self.policy.kill_switch().is_triggered() {
+                NodeStatus::Paused
+            } else {
+                NodeStatus::Online
+            },
+            permission: self.policy.permission(),
+            resolution: None,
+            address: Some(self.server.local_addr().to_string()),
+        }
+    }
+
     /// Generate and activate a fresh 6-digit SPAKE2 pairing code.
     pub fn open_pairing_code(&self) -> PairingCode {
         let code = generate_pairing_code();
-        self.server
-            .set_pairing_ticket(PairingTicket::new(code.clone(), unix_now_secs()));
+        let ticket = PairingTicket::new(code.clone(), unix_now_secs());
+        self.server.set_pairing_ticket(ticket);
         info!(node_id = %self.config.node_id, code = %code, "activated 6-digit pairing code");
         code
     }
 
-    /// Run the QUIC server accept loop until closed.
-    pub async fn run(&self) {
-        self.server.run().await;
+    /// Handle a local management IPC request from CLI or GPUI.
+    pub fn handle_local_ipc(&self, req: NodeIpcRequest) -> NodeIpcResponse {
+        match req {
+            NodeIpcRequest::GetNodeStatus => {
+                let active = self.server.active_pairing_ticket(unix_now_secs());
+                let paired_count = self
+                    .trust_store
+                    .list_peers()
+                    .map(|p| p.len())
+                    .unwrap_or(0);
+                NodeIpcResponse::NodeStatus {
+                    info: self.current_node_info(),
+                    fingerprint_short: self.cert.fingerprint.short().to_string(),
+                    pairing_code: active.as_ref().map(|(c, _)| c.to_string()),
+                    pairing_expires_at: active.map(|(_, exp)| exp),
+                    kill_switch_active: self.policy.kill_switch().is_triggered(),
+                    paired_count,
+                }
+            }
+            NodeIpcRequest::RegeneratePairingCode => {
+                let code = generate_pairing_code();
+                let ticket = PairingTicket::new(code.clone(), unix_now_secs());
+                let expires_at_unix_secs = ticket.expires_at_unix_secs;
+                self.server.set_pairing_ticket(ticket);
+                NodeIpcResponse::PairingCode {
+                    code: code.to_string(),
+                    expires_at_unix_secs,
+                }
+            }
+            NodeIpcRequest::SetPermission { level } => {
+                self.set_permission(level);
+                NodeIpcResponse::Ack
+            }
+            NodeIpcRequest::SetKillSwitch { active } => {
+                if active {
+                    self.policy.kill_switch().trigger();
+                } else {
+                    self.policy.kill_switch().reset();
+                }
+                NodeIpcResponse::Ack
+            }
+            NodeIpcRequest::HealthCheck => NodeIpcResponse::Health {
+                items: check_platform_environment(),
+            },
+        }
+    }
+
+    /// Serve local Node management IPC until cancelled.
+    pub async fn run_local_ipc(
+        self: Arc<Self>,
+        ipc_path: &str,
+        cancel: CancellationToken,
+    ) -> Result<(), NodeError> {
+        serve_ipc(ipc_path, cancel, move |req: NodeIpcRequest| {
+            let svc = self.clone();
+            async move { svc.handle_local_ipc(req) }
+        })
+        .await
+        .map_err(|err| NodeError::Transport(err.to_string()))
+    }
+
+    /// Run the QUIC server accept loop until cancelled or closed.
+    pub async fn run(&self, cancel: CancellationToken) {
+        self.server.run(cancel).await;
     }
 
     /// Stop advertising and shut down the QUIC server.
@@ -468,5 +581,52 @@ mod tests {
         assert!(cloned.is_triggered());
         cloned.reset();
         assert!(!ks.is_triggered());
+    }
+
+    #[tokio::test]
+    async fn local_ipc_updates_permission_pairing_and_kill_switch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = NodeService::start(NodeConfig {
+            node_id: NodeId::new("node-ipc-test"),
+            display_name: "ipc-node".to_string(),
+            permission: PermissionLevel::TestMode,
+            listen_port: 0,
+            ipc_path: dir.path().join("node.sock").to_string_lossy().into_owned(),
+            enable_mdns: false,
+            data_dir: dir.path().to_path_buf(),
+        })
+        .expect("start node");
+
+        assert!(matches!(
+            svc.handle_local_ipc(NodeIpcRequest::SetPermission {
+                level: PermissionLevel::ReadOnly
+            }),
+            NodeIpcResponse::Ack
+        ));
+        assert_eq!(svc.permission(), PermissionLevel::ReadOnly);
+
+        let code = match svc.handle_local_ipc(NodeIpcRequest::RegeneratePairingCode) {
+            NodeIpcResponse::PairingCode { code, .. } => code,
+            other => panic!("unexpected response: {other:?}"),
+        };
+        assert_eq!(code.len(), 6);
+
+        let _ = svc.handle_local_ipc(NodeIpcRequest::SetKillSwitch { active: true });
+        match svc.handle_local_ipc(NodeIpcRequest::GetNodeStatus) {
+            NodeIpcResponse::NodeStatus {
+                info,
+                pairing_code,
+                kill_switch_active,
+                ..
+            } => {
+                assert_eq!(info.permission, PermissionLevel::ReadOnly);
+                assert_eq!(info.status, NodeStatus::Paused);
+                assert_eq!(pairing_code.as_deref(), Some(code.as_str()));
+                assert!(kill_switch_active);
+            }
+            other => panic!("unexpected status: {other:?}"),
+        }
+
+        svc.shutdown();
     }
 }

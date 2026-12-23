@@ -8,14 +8,19 @@ use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use thiserror::Error;
 
-pub use endpoint::{ControlHandler, ControlSession, QuicControllerClient, QuicNodeServer};
+pub use endpoint::{ControlSession, NodeRequestHandler, QuicClient, QuicNodeServer};
 pub use framing::{
     ALPN_CONTROL, ALPN_PAIRING, MAX_FRAME_BYTES, StreamKind, read_frame, read_stream_kind,
     write_frame, write_stream_kind,
 };
-pub use ipc::{default_controller_ipc_path, default_worker_ipc_path, expand_ipc_path, ipc_call, serve_ipc};
+pub use ipc::{
+    default_controller_ipc_path, default_node_ipc_path, default_worker_ipc_path, expand_ipc_path,
+    ipc_call, serve_ipc,
+};
 pub use tls::{build_client_config, build_server_config, extract_alpn, extract_peer_fingerprint};
-pub use transfer::{handle_incoming_file_transfer, hash_file, pull_file_stream, push_file_stream};
+pub use transfer::{
+    handle_incoming_file_transfer, hash_file, hash_file_sync, pull_file_stream, push_file_stream,
+};
 
 /// Configuration for the QUIC + mTLS transport layer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,15 +38,6 @@ impl Default for TransportConfig {
             idle_timeout_secs: 30,
         }
     }
-}
-
-/// Progress update emitted while streaming a file over `StreamKind::FileTransfer`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileTransferProgress {
-    pub transfer_id: String,
-    pub bytes_transferred: u64,
-    pub total_bytes: u64,
-    pub completed: bool,
 }
 
 /// Errors produced by the QUIC transport layer.

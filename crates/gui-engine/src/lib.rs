@@ -5,91 +5,25 @@ pub mod overlay;
 pub mod parsers;
 pub mod platform;
 
-use serde::{Deserialize, Serialize};
+use async_trait::async_trait;
 use thiserror::Error;
 
 pub use clipboard::{ClipboardBackend, ClipboardTextInjector, OsClipboard};
+pub use deskmesh_protocol::{
+    CheckStatus, NormalizedRect, ObserveMode, PlatformCheckItem, ScreenObservation, UiAction,
+    UiElement,
+};
 pub use guard::GuardedGuiEngine;
-pub use health::{CheckStatus, PlatformCheckItem, check_platform_environment, wayland_restore_token_path};
-pub use overlay::{downscale_and_encode_png, draw_set_of_mark_overlay, encode_base64_png};
+pub use health::{check_platform_environment, wayland_restore_token_path};
+pub use overlay::{
+    downscale_and_encode_image, downscale_and_encode_png, draw_set_of_mark_overlay,
+    encode_base64_png,
+};
 pub use parsers::{
     load_wayland_restore_token, normalized_to_physical, parse_linux_atspi_json,
     parse_windows_uia_json, save_wayland_restore_token,
 };
 pub use platform::LocalGuiEngine;
-
-/// Mode used when observing a remote desktop session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ObserveMode {
-    Image,
-    Tree,
-    TreeAndImage,
-}
-
-/// Normalized bounding box with coordinates in `[0.0, 1.0]` independent of DPI scaling.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct NormalizedRect {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
-
-impl NormalizedRect {
-    pub fn is_valid(&self) -> bool {
-        (0.0..=1.0).contains(&self.x)
-            && (0.0..=1.0).contains(&self.y)
-            && self.width >= 0.0
-            && self.height >= 0.0
-            && self.x + self.width <= 1.0001
-            && self.y + self.height <= 1.0001
-    }
-}
-
-/// Interactive accessibility/UI element exposed with a Set-of-Mark ID.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct UiElement {
-    pub id: u32,
-    pub role: String,
-    pub label: String,
-    pub rect: NormalizedRect,
-    pub enabled: bool,
-}
-
-/// Snapshot returned by `screen_observe`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ScreenObservation {
-    pub width: u32,
-    pub height: u32,
-    pub image_base64: Option<String>,
-    pub elements: Vec<UiElement>,
-    pub fallback_to_vision: bool,
-}
-
-/// Actions dispatched by `ui_action`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
-pub enum UiAction {
-    Click {
-        element_id: Option<u32>,
-        x: Option<f32>,
-        y: Option<f32>,
-    },
-    TypeText {
-        text: String,
-        use_clipboard: bool,
-    },
-    Hotkey {
-        keys: Vec<String>,
-    },
-    Drag {
-        from_x: f32,
-        from_y: f32,
-        to_x: f32,
-        to_y: f32,
-    },
-}
 
 /// Errors produced by platform GUI observation and input backends.
 #[derive(Debug, Error)]
@@ -102,10 +36,15 @@ pub enum GuiError {
     ActionFailed(String),
 }
 
-/// Cross-platform interface for screen observation and UI automation.
+/// Cross-platform async interface for screen observation and UI automation.
+#[async_trait]
 pub trait GuiEngine: Send + Sync {
-    fn observe(&self, mode: ObserveMode, max_width: Option<u32>) -> Result<ScreenObservation, GuiError>;
-    fn perform(&self, action: UiAction) -> Result<(), GuiError>;
+    async fn observe(
+        &self,
+        mode: ObserveMode,
+        max_width: Option<u32>,
+    ) -> Result<ScreenObservation, GuiError>;
+    async fn perform(&self, action: UiAction) -> Result<(), GuiError>;
 }
 
 #[cfg(test)]
@@ -134,8 +73,13 @@ mod tests {
     }
 
     struct MockGui;
+    #[async_trait]
     impl GuiEngine for MockGui {
-        fn observe(&self, _mode: ObserveMode, _max_width: Option<u32>) -> Result<ScreenObservation, GuiError> {
+        async fn observe(
+            &self,
+            _mode: ObserveMode,
+            _max_width: Option<u32>,
+        ) -> Result<ScreenObservation, GuiError> {
             Ok(ScreenObservation {
                 width: 100,
                 height: 80,
@@ -144,7 +88,7 @@ mod tests {
                 fallback_to_vision: true,
             })
         }
-        fn perform(&self, _action: UiAction) -> Result<(), GuiError> {
+        async fn perform(&self, _action: UiAction) -> Result<(), GuiError> {
             Ok(())
         }
     }
@@ -245,24 +189,26 @@ mod tests {
         );
     }
 
-    #[test]
-    fn guarded_gui_enforces_kill_switch_and_readonly() {
+    #[tokio::test]
+    async fn guarded_gui_enforces_kill_switch_and_readonly() {
         let ks = Arc::new(AtomicBool::new(false));
-        let guarded = GuardedGuiEngine::new(Arc::new(MockGui), PermissionLevel::ReadOnly, ks.clone());
+        let guarded =
+            GuardedGuiEngine::new(Arc::new(MockGui), PermissionLevel::ReadOnly, ks.clone());
 
-        assert!(guarded.observe(ObserveMode::Tree, None).is_ok());
+        assert!(guarded.observe(ObserveMode::Tree, None).await.is_ok());
         assert!(
             guarded
                 .perform(UiAction::TypeText {
                     text: "hi".to_string(),
                     use_clipboard: true,
                 })
+                .await
                 .is_err()
         );
 
         ks.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(matches!(
-            guarded.observe(ObserveMode::Image, None),
+            guarded.observe(ObserveMode::Image, None).await,
             Err(GuiError::SuspendedByKillSwitch)
         ));
     }

@@ -288,8 +288,29 @@ impl LocalGuiEngine {
     }
 }
 
+#[async_trait::async_trait]
 impl GuiEngine for LocalGuiEngine {
-    fn observe(
+    async fn observe(
+        &self,
+        mode: ObserveMode,
+        max_width: Option<u32>,
+    ) -> Result<ScreenObservation, GuiError> {
+        let engine = LocalGuiEngine::new();
+        tokio::task::spawn_blocking(move || engine.observe_blocking(mode, max_width))
+            .await
+            .map_err(|err| GuiError::ActionFailed(format!("gui observe task join: {err}")))?
+    }
+
+    async fn perform(&self, action: UiAction) -> Result<(), GuiError> {
+        let engine = LocalGuiEngine::new();
+        tokio::task::spawn_blocking(move || engine.perform_blocking(action))
+            .await
+            .map_err(|err| GuiError::ActionFailed(format!("gui perform task join: {err}")))?
+    }
+}
+
+impl LocalGuiEngine {
+    fn observe_blocking(
         &self,
         mode: ObserveMode,
         max_width: Option<u32>,
@@ -327,7 +348,7 @@ impl GuiEngine for LocalGuiEngine {
         })
     }
 
-    fn perform(&self, action: UiAction) -> Result<(), GuiError> {
+    fn perform_blocking(&self, action: UiAction) -> Result<(), GuiError> {
         match action {
             UiAction::TypeText {
                 text,

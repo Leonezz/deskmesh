@@ -1,8 +1,10 @@
+use async_trait::async_trait;
 use deskmesh_protocol::PermissionLevel;
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use parking_lot::RwLock;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use thiserror::Error;
+use tokio::process::Command;
 
 /// Errors raised when invoking VM snapshot rollback providers.
 #[derive(Debug, Error)]
@@ -11,27 +13,56 @@ pub enum SnapshotError {
     PermissionDenied(String),
     #[error("kill switch active; snapshot rollback suspended")]
     SuspendedByKillSwitch,
+    #[error("invalid snapshot parameter: {0}")]
+    InvalidInput(String),
     #[error("unknown snapshot provider '{0}' (supported: parallels, hyperv, proxmox)")]
     UnknownProvider(String),
     #[error("snapshot command failed: {0}")]
     CommandFailed(String),
 }
 
+fn validate_param(label: &str, value: &str) -> Result<(), SnapshotError> {
+    if value.trim().is_empty() {
+        return Err(SnapshotError::InvalidInput(format!("{label} must not be empty")));
+    }
+    if value.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
+        return Err(SnapshotError::InvalidInput(format!(
+            "{label} contains forbidden control characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Command specification constructed safely without string-interpolated shell arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotCommandSpec {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
 /// Provider abstraction for rolling back a test VM to a clean snapshot.
+#[async_trait]
 pub trait SnapshotProvider: Send + Sync {
     fn name(&self) -> &'static str;
-    fn build_args(&self, target: &str, snapshot: &str) -> (String, Vec<String>);
+    fn build_command(&self, target: &str, snapshot: &str) -> Result<SnapshotCommandSpec, SnapshotError>;
 
-    fn rollback(&self, target: &str, snapshot: &str) -> Result<String, SnapshotError> {
-        let (bin, args) = self.build_args(target, snapshot);
-        let out = Command::new(&bin)
-            .args(&args)
+    async fn rollback(&self, target: &str, snapshot: &str) -> Result<String, SnapshotError> {
+        let spec = self.build_command(target, snapshot)?;
+        let mut cmd = Command::new(&spec.program);
+        cmd.args(&spec.args);
+        for (k, v) in &spec.env {
+            cmd.env(k, v);
+        }
+        let out = cmd
             .output()
-            .map_err(|err| SnapshotError::CommandFailed(format!("{bin}: {err}")))?;
+            .await
+            .map_err(|err| SnapshotError::CommandFailed(format!("{}: {err}", spec.program)))?;
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
             return Err(SnapshotError::CommandFailed(format!(
-                "{bin} exited {:?}: {stderr}",
+                "{} exited {:?}: {stderr}",
+                spec.program,
                 out.status.code()
             )));
         }
@@ -47,20 +78,30 @@ impl SnapshotProvider for ParallelsProvider {
         "parallels"
     }
 
-    fn build_args(&self, target: &str, snapshot: &str) -> (String, Vec<String>) {
-        (
-            "prlctl".to_string(),
-            vec![
+    fn build_command(
+        &self,
+        target: &str,
+        snapshot: &str,
+    ) -> Result<SnapshotCommandSpec, SnapshotError> {
+        validate_param("target", target)?;
+        validate_param("snapshot", snapshot)?;
+        Ok(SnapshotCommandSpec {
+            program: "prlctl".to_string(),
+            args: vec![
                 "snapshot-switch".to_string(),
                 target.to_string(),
                 "--id".to_string(),
                 snapshot.to_string(),
             ],
-        )
+            env: Vec::new(),
+        })
     }
 }
 
 /// Windows Hyper-V (`Restore-VMSnapshot`) snapshot rollback adapter.
+///
+/// Passes `target` and `snapshot` via environment variables rather than interpolating them into
+/// the PowerShell command string, eliminating command injection vulnerabilities.
 pub struct HyperVProvider;
 
 impl SnapshotProvider for HyperVProvider {
@@ -68,16 +109,26 @@ impl SnapshotProvider for HyperVProvider {
         "hyperv"
     }
 
-    fn build_args(&self, target: &str, snapshot: &str) -> (String, Vec<String>) {
-        (
-            "powershell".to_string(),
-            vec![
+    fn build_command(
+        &self,
+        target: &str,
+        snapshot: &str,
+    ) -> Result<SnapshotCommandSpec, SnapshotError> {
+        validate_param("target", target)?;
+        validate_param("snapshot", snapshot)?;
+        Ok(SnapshotCommandSpec {
+            program: "powershell".to_string(),
+            args: vec![
                 "-NoProfile".to_string(),
                 "-NonInteractive".to_string(),
                 "-Command".to_string(),
-                format!("Restore-VMSnapshot -VMName '{target}' -Name '{snapshot}' -Confirm:$false"),
+                "Restore-VMSnapshot -VMName $env:DM_VM_TARGET -Name $env:DM_VM_SNAPSHOT -Confirm:$false".to_string(),
             ],
-        )
+            env: vec![
+                ("DM_VM_TARGET".to_string(), target.to_string()),
+                ("DM_VM_SNAPSHOT".to_string(), snapshot.to_string()),
+            ],
+        })
     }
 }
 
@@ -89,22 +140,40 @@ impl SnapshotProvider for ProxmoxProvider {
         "proxmox"
     }
 
-    fn build_args(&self, target: &str, snapshot: &str) -> (String, Vec<String>) {
-        (
-            "qm".to_string(),
-            vec!["rollback".to_string(), target.to_string(), snapshot.to_string()],
-        )
+    fn build_command(
+        &self,
+        target: &str,
+        snapshot: &str,
+    ) -> Result<SnapshotCommandSpec, SnapshotError> {
+        validate_param("target", target)?;
+        validate_param("snapshot", snapshot)?;
+        Ok(SnapshotCommandSpec {
+            program: "qm".to_string(),
+            args: vec![
+                "rollback".to_string(),
+                target.to_string(),
+                snapshot.to_string(),
+            ],
+            env: Vec::new(),
+        })
     }
 }
 
-/// Dispatches snapshot rollbacks while enforcing `PermissionLevel` and `KillSwitch`.
+/// Dispatches snapshot rollbacks while enforcing shared `PermissionLevel` and `KillSwitch`.
 pub struct SnapshotManager {
-    permission: PermissionLevel,
+    permission: Arc<RwLock<PermissionLevel>>,
     kill_switch: Arc<AtomicBool>,
 }
 
 impl SnapshotManager {
     pub fn new(permission: PermissionLevel, kill_switch: Arc<AtomicBool>) -> Self {
+        Self::with_shared_permission(Arc::new(RwLock::new(permission)), kill_switch)
+    }
+
+    pub fn with_shared_permission(
+        permission: Arc<RwLock<PermissionLevel>>,
+        kill_switch: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             permission,
             kill_switch,
@@ -120,7 +189,7 @@ impl SnapshotManager {
         }
     }
 
-    pub fn rollback(
+    pub async fn rollback(
         &self,
         provider: &str,
         target: &str,
@@ -129,13 +198,13 @@ impl SnapshotManager {
         if self.kill_switch.load(Ordering::SeqCst) {
             return Err(SnapshotError::SuspendedByKillSwitch);
         }
-        if self.permission == PermissionLevel::ReadOnly {
+        if *self.permission.read() == PermissionLevel::ReadOnly {
             return Err(SnapshotError::PermissionDenied(
                 "ReadOnly node cannot trigger VM snapshot rollback".to_string(),
             ));
         }
         let adapter = Self::resolve_provider(provider)?;
-        adapter.rollback(target, snapshot)
+        adapter.rollback(target, snapshot).await
     }
 }
 
@@ -144,49 +213,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn provider_command_builders_match_hypervisor_clis() {
+    fn provider_command_builders_are_safe_and_match_hypervisor_clis() {
         let p = SnapshotManager::resolve_provider("parallels").unwrap();
+        let p_cmd = p.build_command("win11-arm", "clean").unwrap();
+        assert_eq!(p_cmd.program, "prlctl");
         assert_eq!(
-            p.build_args("win11-arm", "clean"),
-            (
-                "prlctl".to_string(),
-                vec![
-                    "snapshot-switch".to_string(),
-                    "win11-arm".to_string(),
-                    "--id".to_string(),
-                    "clean".to_string()
-                ]
-            )
+            p_cmd.args,
+            vec!["snapshot-switch", "win11-arm", "--id", "clean"]
         );
 
         let h = SnapshotManager::resolve_provider("hyper-v").unwrap();
-        assert_eq!(h.build_args("win-test", "clean").0, "powershell");
+        let evil_target = "win'; Remove-Item -Recurse C:\\ #";
+        let h_cmd = h.build_command(evil_target, "clean").unwrap();
+        assert_eq!(h_cmd.program, "powershell");
+        // The command string must remain constant and never embed user input.
+        assert!(!h_cmd.args[3].contains("Remove-Item"));
+        assert!(h_cmd.args[3].contains("$env:DM_VM_TARGET"));
+        assert_eq!(h_cmd.env[0], ("DM_VM_TARGET".to_string(), evil_target.to_string()));
 
         let q = SnapshotManager::resolve_provider("proxmox").unwrap();
-        assert_eq!(
-            q.build_args("102", "baseline"),
-            (
-                "qm".to_string(),
-                vec!["rollback".to_string(), "102".to_string(), "baseline".to_string()]
-            )
-        );
+        let q_cmd = q.build_command("102", "baseline").unwrap();
+        assert_eq!(q_cmd.program, "qm");
+        assert_eq!(q_cmd.args, vec!["rollback", "102", "baseline"]);
 
         assert!(SnapshotManager::resolve_provider("virtualbox").is_err());
+        assert!(h.build_command("bad\nname", "clean").is_err());
     }
 
-    #[test]
-    fn snapshot_manager_guards_readonly_and_kill_switch() {
+    #[tokio::test]
+    async fn snapshot_manager_guards_readonly_and_kill_switch() {
         let ks = Arc::new(AtomicBool::new(false));
         let ro = SnapshotManager::new(PermissionLevel::ReadOnly, ks.clone());
         assert!(matches!(
-            ro.rollback("parallels", "vm", "snap"),
+            ro.rollback("parallels", "vm", "snap").await,
             Err(SnapshotError::PermissionDenied(_))
         ));
 
         ks.store(true, Ordering::SeqCst);
         let full = SnapshotManager::new(PermissionLevel::FullControl, ks);
         assert!(matches!(
-            full.rollback("parallels", "vm", "snap"),
+            full.rollback("parallels", "vm", "snap").await,
             Err(SnapshotError::SuspendedByKillSwitch)
         ));
     }
