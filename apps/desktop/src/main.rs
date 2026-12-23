@@ -3,19 +3,48 @@ mod backend;
 mod views;
 
 use app::DeskMeshApp;
-use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
+
+gpui_kit::actions!(deskmesh, [Quit]);
 
 fn main() {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
+            views::apply_theme(cx.window_appearance().into(), cx);
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.bind_keys([KeyBinding::new(
+                if cfg!(target_os = "macos") {
+                    "cmd-q"
+                } else {
+                    "ctrl-q"
+                },
+                Quit,
+                None,
+            )]);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
 
-            let bounds = Bounds::centered(None, size(px(1080.0), px(720.0)), cx);
+            let mut initial = size(px(1160.), px(764.));
+            if let Some(display) = cx.primary_display() {
+                let area = display.visible_bounds().size;
+                initial.width = initial.width.min(area.width);
+                initial.height = initial.height.min(area.height - px(40.));
+            }
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, initial, cx))),
+                window_min_size: Some(size(px(760.), px(520.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("DeskMesh".into()),
+                    appears_transparent: cfg!(target_os = "macos"),
+                    traffic_light_position: cfg!(target_os = "macos")
+                        .then_some(point(px(18.), px(16.))),
+                }),
                 ..Default::default()
             };
 
@@ -23,5 +52,6 @@ fn main() {
                 cx.new(|cx| DeskMeshApp::new(window, cx))
             })
             .detach_and_log_err(cx);
+            cx.activate(true);
         });
 }

@@ -1,16 +1,20 @@
-use deskmesh_controller::{ControllerConfig, ControllerService};
+use deskmesh_controller::{AuditEntry, ControllerConfig, ControllerService};
 use deskmesh_gui::check_platform_environment;
 use deskmesh_node::{NodeConfig, NodeService};
 use deskmesh_protocol::{
-    DeskMeshPaths, DiscoveredPeer, IpcRequest, IpcResponse, NodeInfo, NodeIpcRequest,
-    NodeIpcResponse, PermissionLevel, PlatformCheckItem,
+    ControlRequest, ControlResponse, DeskMeshPaths, DiscoveredPeer, IpcRequest, IpcResponse,
+    NodeId, NodeInfo, NodeIpcRequest, NodeIpcResponse, PermissionLevel, PlatformCheckItem,
 };
 use deskmesh_transport::ipc_call;
+use std::io::{Read, Seek, SeekFrom};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 /// Snapshot of live Controller daemon state obtained via local IPC.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ControllerSnapshot {
     pub connected: bool,
     pub embedded: bool,
@@ -21,7 +25,7 @@ pub struct ControllerSnapshot {
 }
 
 /// Snapshot of live co-located Node daemon state obtained via local IPC.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeSnapshot {
     pub running: bool,
     pub embedded: bool,
@@ -50,11 +54,146 @@ impl Default for NodeSnapshot {
     }
 }
 
+impl NodeSnapshot {
+    pub fn listen_addr(&self) -> Option<SocketAddr> {
+        self.info.as_ref()?.address.as_deref()?.parse().ok()
+    }
+
+    /// The daemon usually listens on 0.0.0.0. Only enumerate interfaces when the
+    /// user asks for addresses to enter on another machine. This sends no packets.
+    pub fn connection_addresses(&self) -> Vec<(String, SocketAddr)> {
+        let Some(listen) = self.listen_addr() else {
+            return Vec::new();
+        };
+        if !listen.ip().is_unspecified() {
+            return vec![(String::new(), listen)];
+        }
+        let mut addresses: Vec<_> = if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|iface| {
+                iface.is_oper_up()
+                    && !iface.is_loopback()
+                    && !iface.is_link_local()
+                    && !iface.ip().is_unspecified()
+                    && iface.ip().is_ipv4() == listen.is_ipv4()
+            })
+            .map(|iface| {
+                let address = SocketAddr::new(iface.ip(), listen.port());
+                (iface.name, address)
+            })
+            .collect();
+        addresses.sort();
+        addresses.dedup();
+        addresses
+    }
+}
+
 /// Full UI snapshot polled periodically from Controller and Node IPC endpoints.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DesktopSnapshot {
     pub controller: ControllerSnapshot,
     pub node: NodeSnapshot,
+}
+
+/// A resume must only affect services that the user saw paused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmergencyAction {
+    StopAll,
+    ResumeController,
+    ResumeLocal,
+    ResumeAll,
+}
+
+impl DesktopSnapshot {
+    pub fn resume_action(&self) -> Option<EmergencyAction> {
+        match (
+            self.controller.emergency_stopped,
+            self.node.kill_switch_active,
+        ) {
+            (true, true) => Some(EmergencyAction::ResumeAll),
+            (true, false) => Some(EmergencyAction::ResumeController),
+            (false, true) => Some(EmergencyAction::ResumeLocal),
+            (false, false) => None,
+        }
+    }
+
+    pub fn fully_stopped(&self) -> bool {
+        self.controller.emergency_stopped && (!self.node.running || self.node.kill_switch_active)
+    }
+
+    /// Discovery also advertises paired peers and sometimes this computer's own node.
+    pub fn nearby(&self) -> impl Iterator<Item = &DiscoveredPeer> {
+        self.controller.discovered.iter().filter(|peer| {
+            !self.controller.paired.iter().any(|node| node.id == peer.id)
+                && !self.node.info.as_ref().is_some_and(|local| {
+                    local.id == peer.id && self.node.fingerprint_short == peer.short_fingerprint
+                })
+        })
+    }
+}
+
+/// The desktop only displays metadata, never command text, file paths or typed text.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Activity {
+    pub timestamp: u64,
+    pub action: String,
+    pub node: Option<String>,
+    pub ok: bool,
+}
+
+pub const ACTIVITY_LIMIT: usize = 100;
+
+fn read_activity(mut file: impl Read + Seek) -> std::io::Result<Vec<Activity>> {
+    // Read a bounded tail, even when a controller has been running for months.
+    const TAIL_BYTES: u64 = 256 * 1024;
+    let end = file.seek(SeekFrom::End(0))?;
+    let start = end.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(start))?;
+    let mut data = Vec::new();
+    file.take(end - start).read_to_end(&mut data)?;
+    Ok(data
+        .rsplit(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<AuditEntry>(line).ok())
+        .take(ACTIVITY_LIMIT)
+        .map(|entry| Activity {
+            timestamp: entry.timestamp_unix_secs,
+            action: match (entry.action.as_str(), entry.summary.as_str()) {
+                ("set_emergency_stop", "activated") => "emergency_stop".into(),
+                ("set_emergency_stop", "cleared") => "resume_control".into(),
+                _ => entry.action,
+            },
+            node: entry.node,
+            ok: entry.ok,
+        })
+        .collect())
+}
+
+#[derive(Default)]
+pub struct ActivityLog {
+    last_read: Option<(u64, SystemTime)>,
+}
+
+impl ActivityLog {
+    /// Called on the background runtime while the activity page is visible.
+    pub fn changes(&mut self) -> std::io::Result<Option<Vec<Activity>>> {
+        let path = DeskMeshPaths::controller_data_dir().join("audit_log.jsonl");
+        let metadata = match path.metadata() {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.last_read = None;
+                return Ok(Some(Vec::new()));
+            }
+            Err(err) => return Err(err),
+        };
+        let stamp = (metadata.len(), metadata.modified()?);
+        if self.last_read == Some(stamp) {
+            return Ok(None);
+        }
+        let events = read_activity(std::fs::File::open(path)?)?;
+        self.last_read = Some(stamp);
+        Ok(Some(events))
+    }
 }
 
 /// IPC-first backend adapter for the GPUI desktop shell.
@@ -79,14 +218,24 @@ impl DesktopBackend {
         }
     }
 
-    async fn ensure_controller_available(&self) {
-        if ipc_call::<_, IpcResponse>(&self.controller_ipc, &IpcRequest::GetControllerStatus)
-            .await
-            .is_ok()
-        {
-            return;
+    async fn controller_status(&self) -> Option<IpcResponse> {
+        let request = IpcRequest::GetControllerStatus;
+        if let Ok(status) = ipc_call(&self.controller_ipc, &request).await {
+            return Some(status);
         }
+        self.start_controller_if_needed();
+        // The service binds its socket on a background task. Avoid flashing a
+        // disconnected controller and empty device list while it starts.
+        for delay in [20, 60, 120] {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            if let Ok(status) = ipc_call(&self.controller_ipc, &request).await {
+                return Some(status);
+            }
+        }
+        None
+    }
 
+    fn start_controller_if_needed(&self) {
         let mut guard = self
             .embedded_controller
             .lock()
@@ -111,7 +260,7 @@ impl DesktopBackend {
     }
 
     pub async fn fetch_snapshot(&self) -> DesktopSnapshot {
-        self.ensure_controller_available().await;
+        let status = self.controller_status().await;
         let ctrl_embedded = self
             .embedded_controller
             .lock()
@@ -128,12 +277,11 @@ impl DesktopBackend {
             ..ControllerSnapshot::default()
         };
 
-        if let Ok(IpcResponse::ControllerStatus {
+        if let Some(IpcResponse::ControllerStatus {
             fingerprint_short,
             emergency_stopped,
             ..
-        }) =
-            ipc_call::<_, IpcResponse>(&self.controller_ipc, &IpcRequest::GetControllerStatus).await
+        }) = status
         {
             controller.connected = true;
             controller.fingerprint_short = fingerprint_short;
@@ -186,35 +334,84 @@ impl DesktopBackend {
     }
 
     pub async fn pair_node(&self, addr: String, code: String) -> Result<NodeInfo, String> {
-        self.ensure_controller_available().await;
+        let _ = self.controller_status().await;
         match ipc_call::<_, IpcResponse>(&self.controller_ipc, &IpcRequest::PairNode { addr, code })
             .await
         {
             Ok(IpcResponse::Paired { node }) => Ok(node),
             Ok(IpcResponse::Error { message, .. }) => Err(message),
-            Ok(other) => Err(format!("unexpected IPC response: {other:?}")),
+            Ok(_) => Err("Unexpected controller response".into()),
             Err(err) => Err(err.to_string()),
         }
     }
 
-    pub async fn set_emergency_stop(&self, active: bool) -> Result<(), String> {
-        self.ensure_controller_available().await;
-        let _ = ipc_call::<_, IpcResponse>(
-            &self.controller_ipc,
-            &IpcRequest::SetEmergencyStop { active },
+    pub async fn inspect_node(&self, id: NodeId) -> Result<NodeInfo, String> {
+        let request = IpcRequest::ForwardControl {
+            node: id.to_string(),
+            request: ControlRequest::GetNodeInfo,
+        };
+        match timeout(
+            Duration::from_secs(10),
+            ipc_call(&self.controller_ipc, &request),
         )
         .await
-        .map_err(|err| err.to_string())?;
-        // Also propagate to any co-located Node daemon listening on local IPC.
-        let _ = ipc_call::<_, NodeIpcResponse>(
-            &self.node_ipc,
-            &NodeIpcRequest::SetKillSwitch { active },
-        )
-        .await;
-        Ok(())
+        {
+            Ok(Ok(IpcResponse::Control {
+                response: ControlResponse::NodeInfo { info },
+            })) if info.id == id => Ok(info),
+            Ok(Ok(
+                IpcResponse::Error { message, .. }
+                | IpcResponse::Control {
+                    response: ControlResponse::Error { message, .. },
+                },
+            )) => Err(message),
+            Ok(Err(err)) => Err(err.to_string()),
+            Ok(Ok(_)) => Err("Unexpected node response".into()),
+            Err(_) => Err("Node status request timed out".into()),
+        }
     }
 
-    pub async fn start_embedded_node(&self) -> Result<(), String> {
+    pub async fn set_emergency_stop(
+        &self,
+        action: EmergencyAction,
+        local_running: bool,
+    ) -> Result<(), String> {
+        let active = action == EmergencyAction::StopAll;
+        // Don't make the local kill switch wait for the controller's network round trips.
+        let controller = async {
+            if action == EmergencyAction::ResumeLocal {
+                return Ok(());
+            }
+            let _ = self.controller_status().await;
+            match ipc_call(
+                &self.controller_ipc,
+                &IpcRequest::SetEmergencyStop { active },
+            )
+            .await
+            {
+                Ok(IpcResponse::Ack) => Ok(()),
+                Ok(IpcResponse::Error { message, .. }) => Err(message),
+                Ok(_) => Err("Unexpected controller response".to_string()),
+                Err(err) => Err(err.to_string()),
+            }
+        };
+        let local = async {
+            if action == EmergencyAction::ResumeController {
+                return Ok(());
+            }
+            match ipc_call(&self.node_ipc, &NodeIpcRequest::SetKillSwitch { active }).await {
+                Ok(NodeIpcResponse::Ack) => Ok(()),
+                Ok(NodeIpcResponse::Error { message, .. }) => Err(message),
+                Ok(_) => Err("Unexpected local node response".to_string()),
+                Err(err) if local_running => Err(err.to_string()),
+                Err(_) => Ok(()),
+            }
+        };
+        let (controller, local) = tokio::join!(controller, local);
+        controller.and(local)
+    }
+
+    pub async fn start_embedded_node(&self, permission: PermissionLevel) -> Result<(), String> {
         if ipc_call::<_, NodeIpcResponse>(&self.node_ipc, &NodeIpcRequest::GetNodeStatus)
             .await
             .is_ok()
@@ -229,6 +426,7 @@ impl DesktopBackend {
 
         let cfg = NodeConfig {
             ipc_path: self.node_ipc.clone(),
+            permission,
             ..NodeConfig::default()
         };
         let svc = Arc::new(NodeService::start(cfg).map_err(|err| err.to_string())?);
@@ -270,7 +468,7 @@ impl DesktopBackend {
         {
             Ok(NodeIpcResponse::PairingCode { code, .. }) => Ok(code),
             Ok(NodeIpcResponse::Error { message, .. }) => Err(message),
-            Ok(other) => Err(format!("unexpected node IPC response: {other:?}")),
+            Ok(_) => Err("Unexpected local node response".into()),
             Err(err) => Err(err.to_string()),
         }
     }
@@ -284,7 +482,7 @@ impl DesktopBackend {
         {
             Ok(NodeIpcResponse::Ack) => Ok(()),
             Ok(NodeIpcResponse::Error { message, .. }) => Err(message),
-            Ok(other) => Err(format!("unexpected node IPC response: {other:?}")),
+            Ok(_) => Err("Unexpected local node response".into()),
             Err(err) => Err(err.to_string()),
         }
     }
@@ -301,5 +499,111 @@ impl Drop for DesktopBackend {
             cancel.cancel();
         }
         self.stop_embedded_node();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deskmesh_protocol::{Arch, NodeStatus, OsKind};
+    use std::io::Cursor;
+
+    #[test]
+    fn resuming_one_service_never_resets_the_other_service() {
+        let mut state = DesktopSnapshot::default();
+        assert_eq!(state.resume_action(), None);
+        state.controller.emergency_stopped = true;
+        assert_eq!(
+            state.resume_action(),
+            Some(EmergencyAction::ResumeController)
+        );
+        assert!(state.fully_stopped());
+        state.node.running = true;
+        assert!(!state.fully_stopped());
+        state.node.kill_switch_active = true;
+        assert_eq!(state.resume_action(), Some(EmergencyAction::ResumeAll));
+        assert!(state.fully_stopped());
+        state.controller.emergency_stopped = false;
+        assert_eq!(state.resume_action(), Some(EmergencyAction::ResumeLocal));
+        assert!(!state.fully_stopped());
+    }
+
+    #[test]
+    fn nearby_excludes_paired_peers_and_this_node_but_not_other_default_ids() {
+        let peer = |id: &str, fp: &str| DiscoveredPeer {
+            id: NodeId::new(id),
+            name: id.into(),
+            os: OsKind::Linux,
+            arch: Arch::X86_64,
+            short_fingerprint: fp.into(),
+            protocol_version: "1".into(),
+            addr: "127.0.0.1:48120".parse().unwrap(),
+        };
+        let info = |id: &str| NodeInfo {
+            id: NodeId::new(id),
+            name: id.into(),
+            os: OsKind::Linux,
+            arch: Arch::X86_64,
+            status: NodeStatus::Online,
+            permission: PermissionLevel::TestMode,
+            address: None,
+            resolution: None,
+        };
+        let mut snapshot = DesktopSnapshot::default();
+        snapshot.node.info = Some(info("node-local"));
+        snapshot.node.fingerprint_short = "local".into();
+        snapshot.controller.paired = vec![info("paired")];
+        snapshot.controller.discovered = vec![
+            peer("paired", "trusted"),
+            peer("node-local", "local"),
+            peer("node-local", "remote"),
+        ];
+        let nearby = snapshot.nearby().collect::<Vec<_>>();
+        assert_eq!(nearby.len(), 1);
+        assert_eq!(nearby[0].short_fingerprint, "remote");
+    }
+
+    #[test]
+    fn activity_distinguishes_stop_from_resume_without_displaying_audit_details() {
+        let mut bytes = Vec::new();
+        for summary in ["activated", "cleared", "other detail"] {
+            let event = AuditEntry {
+                timestamp_unix_secs: 0,
+                action: "set_emergency_stop".into(),
+                node: None,
+                ok: true,
+                summary: summary.into(),
+            };
+            serde_json::to_writer(&mut bytes, &event).unwrap();
+            bytes.push(b'\n');
+        }
+        let events = read_activity(Cursor::new(bytes)).unwrap();
+        assert_eq!(events[0].action, "set_emergency_stop");
+        assert_eq!(events[1].action, "resume_control");
+        assert_eq!(events[2].action, "emergency_stop");
+        assert!(!format!("{events:?}").contains("other detail"));
+    }
+
+    #[test]
+    fn activity_ignores_partial_writes_and_limits_history_newest_first() {
+        let mut bytes = Vec::new();
+        for index in 0..150 {
+            let event = AuditEntry {
+                timestamp_unix_secs: index,
+                action: "exec_command".into(),
+                node: Some("test".into()),
+                ok: index % 2 == 0,
+                summary: "unshown command".repeat(140),
+            };
+            serde_json::to_writer(&mut bytes, &event).unwrap();
+            bytes.push(b'\n');
+        }
+        bytes.extend(b"{\"action\":");
+        let events = read_activity(Cursor::new(bytes)).unwrap();
+        assert_eq!(events.len(), ACTIVITY_LIMIT);
+        assert_eq!(events[0].timestamp, 149);
+        assert_eq!(events.last().unwrap().timestamp, 50);
+        assert!(!events[0].ok);
+        assert!(!format!("{events:?}").contains("unshown command"));
     }
 }

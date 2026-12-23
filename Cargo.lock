@@ -1640,6 +1640,7 @@ name = "deskmesh-desktop"
 version = "0.1.1"
 dependencies = [
  "deskmesh-controller",
+ "deskmesh-discovery",
  "deskmesh-gui",
  "deskmesh-mcp",
  "deskmesh-node",
@@ -1647,6 +1648,10 @@ dependencies = [
  "deskmesh-transport",
  "gpui-kit",
  "gpui_platform",
+ "if-addrs",
+ "serde_json",
+ "sys-locale",
+ "time",
  "tokio",
  "tokio-util",
 ]
