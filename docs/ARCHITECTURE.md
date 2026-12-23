@@ -42,17 +42,17 @@ deskmesh-crypto     ──▶ deskmesh-protocol
 
 | Crate | Package Name | 职责 | 后续计划引入的关键依赖 |
 | :--- | :--- | :--- | :--- |
-| `crates/core-protocol` | `deskmesh-protocol` | 共享领域模型、`NodeInfo`、`PairingCode`、RPC 请求/响应帧、文件头、`McpToolSpec` | `serde`, `thiserror` |
-| `crates/core-crypto` | `deskmesh-crypto` | 节点身份、证书指纹、SPAKE2 6 位码配对状态机、mTLS `TrustStore` | `spake2`, `rcgen`, `rustls`, `ed25519-dalek` |
-| `crates/core-discovery` | `deskmesh-discovery` | mDNS / DNS-SD 服务广播与发现（`_deskmesh._tcp.local.`）+ 手动 IP / Tailscale 回落 | `mdns-sd` |
-| `crates/core-transport` | `deskmesh-transport` | QUIC + mTLS 连接池、多路复用流（Control / FileTransfer）、心跳与重连 | `quinn`, `rustls`, `sha2` |
-| `crates/exec-engine` | `deskmesh-exec` | 跨平台 Shell / PTY 执行、UTF-8 归一化、输出截断、后台进程与增量日志 | `portable-pty` |
-| `crates/gui-engine` | `deskmesh-gui` | 屏幕捕获、控件树提取、Set-of-Mark 标注、安全输入注入、坐标归一化 | `windows-rs`, `x11rb`, `atspi`, `ashpd`, `objc2` |
-| `crates/node-daemon` | `deskmesh-node` | 被控端运行时、权限策略、本地 IPC、`KillSwitch` 急停、审计日志 | `tokio`, `tracing` |
-| `crates/controller` | `deskmesh-controller` | 主控端运行时、`NodeRegistry`（已配对/已发现）、本地 IPC 服务 | `tokio`, `tracing` |
-| `crates/mcp-server` | `deskmesh-mcp` | 聚合 MCP 工具注册表与 `stdio` / `streamable-http` 适配层 | `rmcp`, `schemars` |
-| `apps/cli` | `deskmesh` | 统一无头命令行入口（`node` / `controller` / `mcp` / `pair` / `status`） | `clap` |
-| `apps/desktop` | `deskmesh-desktop` | GPUI 桌面主控台与被控面板（基于 `gpui-kit` + `gpui-component`） | `gpui-kit` 1.1.0, `gpui-component` 1.1.0, `gpui-kit-assets` 1.1.0 |
+| `crates/core-protocol` | `deskmesh-protocol` | 共享领域模型、`DeskMeshPaths`、原子写工具、RPC/IPC 协议帧（含 `NodeIpcRequest` / `PullStreamStart`）、`McpToolSpec` | `serde`, `thiserror`, `directories`, `tempfile` |
+| `crates/core-crypto` | `deskmesh-crypto` | 节点身份、证书指纹、SPAKE2 6 位码配对状态机（`PairingFrame` + `subtle` 常量时间校验）、`&self` mTLS `TrustStore` | `spake2`, `rcgen`, `rustls-pki-types`, `subtle`, `parking_lot` |
+| `crates/core-discovery` | `deskmesh-discovery` | mDNS / DNS-SD 服务广播与发现（`_deskmesh._tcp.local.`）+ 手动 IP / Tailscale 回落 | `mdns-sd`, `parking_lot` |
+| `crates/core-transport` | `deskmesh-transport` | 纯传输层 QUIC + mTLS 复用 `QuicClient`、并发多路复用流（`Semaphore` 限流）、单遍流式哈希、泛型帧编解码与可取消本地 IPC（`0o600`） | `quinn`, `rustls`, `sha2`, `async-trait`, `tokio-util`, `tempfile` |
+| `crates/exec-engine` | `deskmesh-exec` | 异步跨平台 Shell / PTY 执行（`tokio::process`）、UTF-8 归一化、头尾截断、有界环形日志缓冲与进程回收 | `portable-pty`, `async-trait`, `parking_lot`, `tokio` |
+| `crates/gui-engine` | `deskmesh-gui` | 屏幕捕获（macOS/Win `xcap`，Linux 纯 Rust `ashpd` Wayland Portal / 可选 `linux-xcap`）、`enigo` 输入注入、`arboard` 剪贴板、Set-of-Mark 标注、macOS 真实权限自检 | `arboard`, `xcap`, `enigo`, `ashpd`, `image`, `url` |
+| `crates/node-daemon` | `deskmesh-node` | 被控端运行时、统一 `NodePolicyState` 单一权限真相源、本地 `node.sock` IPC、`KillSwitch` 急停、安全 Hyper-V 快照适配 | `tokio`, `tokio-util`, `async-trait`, `parking_lot`, `tracing` |
+| `crates/controller` | `deskmesh-controller` | 主控端运行时、`NodeRegistry`、复用 `QuicClient`、统一审计中间件（`audit_log.jsonl` + RFC 3339 回放报告）、本地 IPC 服务 | `tokio`, `tokio-util`, `time`, `parking_lot`, `tracing` |
+| `crates/mcp-server` | `deskmesh-mcp` | 聚合 MCP 工具路由（基于 `rmcp` 宏 + `schemars` 自动生成 Schema）与 `stdio` / `streamable-http` 适配层 | `rmcp` (`macros`), `schemars`, `tokio-util` |
+| `apps/cli` | `deskmesh` | 统一无头命令行入口（`node` / `controller` / `mcp` / `pair` / `status` / `worker` / `audit` / 纯 Rust `update`） | `clap`, `reqwest` (`rustls-tls`), `flate2`, `tar`, `zip`, `self-replace` |
+| `apps/desktop` | `deskmesh-desktop` | 模块化 GPUI 薄客户端主控台与被控面板（IPC-first，未运行外部 Controller 时内嵌共享同一 IPC 端口） | `gpui-kit` 1.1.0, `gpui_platform` 0.3.0, `tokio-util` |
 
 > **注（M0 原则）**：骨架阶段仅引入轻量基础依赖，避免在尚未接线的阶段引入重型原生编译依赖，确保 macOS / Linux / Windows 三端 CI 编译快且零警告。`mdns-sd`、`quinn`、`spake2`、`rcgen`、`portable-pty`、`rmcp` 等按里程碑 M1–M3 逐批接入。
 
@@ -63,7 +63,8 @@ deskmesh-crypto     ──▶ deskmesh-protocol
 1. **零信任局域网发现**：mDNS TXT 记录只广播 `id`、`name`、`os`、`arch`、`fp`（短指纹）、`ver`，不暴露用户名、路径或系统敏感信息。
 2. **首次配对认证（SPAKE2）**：被控端生成 6 位一次性数字配对码（默认 3 分钟过期）。主控端输入配对码完成 SPAKE2 密钥交换后，双方交换并持久化对方长期 Ed25519 公钥 / mTLS 证书指纹到 `trusted_peers.json`。
 3. **传输加密（mTLS over QUIC）**：配对完成后仅允许受信任证书建立 QUIC 连接；局域网内未配对设备无法完成 TLS 握手。
-4. **三级权限档位（Node 侧强制执行）**：
+4. **三级权限档位（Node 侧本地强制执行）**：
+   - 权限仅允许通过 Node 本地 IPC（`NodeIpcRequest::SetPermission`）或本地 UI 修改，**不向远端 QUIC RPC 暴露提权接口**，并由 `NodePolicyState` 作为单一真相源统一管控命令、GUI、快照与文件传输。
    - `ReadOnly`：仅允许 `list_nodes`、`screen_observe`、`pull_file`（白名单日志目录）。
    - `TestMode`：允许文件推送至工作目录、非破坏性命令、进程管理与 UI 操作（阻止危险系统路径与提权修改）。
    - `FullControl`：完整执行能力（用于专用隔离测试机）。
