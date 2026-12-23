@@ -114,9 +114,22 @@ where
 {
     use tokio::net::windows::named_pipe::ClientOptions;
 
-    let mut client = ClientOptions::new()
-        .open(ipc_path)
-        .map_err(|err| TransportError::Connect(format!("connect pipe {ipc_path}: {err}")))?;
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let mut attempt = 0;
+    let mut client = loop {
+        match ClientOptions::new().open(ipc_path) {
+            Ok(client) => break client,
+            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempt < 40 => {
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            Err(err) => {
+                return Err(TransportError::Connect(format!(
+                    "connect pipe {ipc_path}: {err}"
+                )));
+            }
+        }
+    };
     write_frame(&mut client, request).await?;
     read_frame(&mut client).await
 }

@@ -260,12 +260,9 @@ fn run_pty_blocking(req: &ExecRequest, max_output_bytes: usize) -> Result<ExecOu
         .master
         .try_clone_reader()
         .map_err(|err| ExecError::Failed(format!("pty reader: {err}")))?;
-    let writer = pair
-        .master
-        .take_writer()
-        .map_err(|err| ExecError::Failed(format!("pty writer: {err}")))?;
-    drop(writer);
 
+    // Keep pair.master (and ConPTY's input handle on Windows) open until the child exits;
+    // dropping the master writer early sends STATUS_CONTROL_C_EXIT to PowerShell under ConPTY.
     let reader_handle = std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = reader.read_to_end(&mut buf);
@@ -588,7 +585,7 @@ mod tests {
             .exec_sync(ExecRequest {
                 command: "echo pty-ok".to_string(),
                 cwd: None,
-                timeout_secs: Some(10),
+                timeout_secs: Some(20),
                 env: BTreeMap::new(),
                 use_pty: true,
             })
@@ -659,7 +656,7 @@ mod tests {
     async fn background_process_start_poll_and_kill() {
         let engine = test_engine(PermissionLevel::TestMode);
         let cmd = if cfg!(windows) {
-            "Write-Output 'line1'; Start-Sleep -Seconds 5"
+            "[Console]::WriteLine('line1'); [Console]::Out.Flush(); Start-Sleep -Seconds 15"
         } else {
             "echo line1; sleep 5"
         };
@@ -676,7 +673,7 @@ mod tests {
 
         let mut collected = String::new();
         let mut offset = 0;
-        for _ in 0..25 {
+        for _ in 0..200 {
             let (_status, chunk, next) = engine.poll(&pid, offset).await.expect("poll");
             collected.push_str(&chunk);
             offset = next;

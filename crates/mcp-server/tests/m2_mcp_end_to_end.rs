@@ -126,7 +126,7 @@ async fn mcp_end_to_end_push_exec_process_and_pull() {
 
     // 4. process_start -> process_poll -> process_kill
     let bg_cmd = if cfg!(windows) {
-        "Write-Output 'bg-ready'; Start-Sleep -Seconds 5"
+        "Write-Output 'bg-ready'; Start-Sleep -Seconds 15"
     } else {
         "echo bg-ready; sleep 5"
     };

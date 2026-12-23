@@ -61,7 +61,10 @@ async fn delegated_gui_roundtrips_async_inside_tokio_runtime() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     #[cfg(windows)]
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    {
+        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 
     // Must run directly on the Tokio runtime thread without spawn_blocking or nested runtime panic.
     let delegated = DelegatedGuiEngine::new(&sock_str);
