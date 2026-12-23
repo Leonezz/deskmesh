@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DeskMesh — 让 AI Agent 在局域网内跨平台测试桌面应用</title>
+  <meta name="description" content="用一个 MCP 服务连接局域网内的 macOS、Windows 和 Linux 测试机。让 AI Agent 发送构建产物、运行测试和查看真实界面，在主控上检查节点负载、流量和活动记录。">
+  <meta name="theme-color" content="#fcfcfe">
+  <link rel="canonical" href="https://deskmesh.zhuwenq.cc/zh/">
+  <link rel="alternate" hreflang="en" href="https://deskmesh.zhuwenq.cc/">
+  <link rel="alternate" hreflang="zh-Hans" href="https://deskmesh.zhuwenq.cc/zh/">
+  <link rel="alternate" hreflang="x-default" href="https://deskmesh.zhuwenq.cc/">
+  <link rel="icon" type="image/png" href="../media/deskmesh.png">
+  <link rel="apple-touch-icon" href="../media/deskmesh.png">
+  <meta property="og:site_name" content="DeskMesh">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:title" content="DeskMesh — 让 AI Agent 在局域网内跨平台测试桌面应用">
+  <meta property="og:description" content="用一个 MCP 服务连接局域网内的 macOS、Windows 和 Linux 测试机。让 AI Agent 发送构建产物、运行测试和查看真实界面，在主控上检查节点负载、流量和活动记录。">
+  <meta property="og:url" content="https://deskmesh.zhuwenq.cc/zh/">
+  <meta property="og:image" content="https://deskmesh.zhuwenq.cc/media/preview.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="DeskMesh 网络拓扑显示四台示例设备的延迟、CPU、内存和连接流量">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="DeskMesh — 让 AI Agent 在局域网内跨平台测试桌面应用">
+  <meta name="twitter:description" content="用一个 MCP 服务连接局域网内的 macOS、Windows 和 Linux 测试机。让 AI Agent 发送构建产物、运行测试和查看真实界面，在主控上检查节点负载、流量和活动记录。">
+  <meta name="twitter:image" content="https://deskmesh.zhuwenq.cc/media/preview.jpg">
+  <link rel="stylesheet" href="../style.css">
+  <noscript><style>[data-copy], .preset { display: none }</style></noscript>
+  <script src="../site.js" defer></script>
+  <script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://deskmesh.zhuwenq.cc/#site",
+      "name": "DeskMesh",
+      "url": "https://deskmesh.zhuwenq.cc/",
+      "inLanguage": [
+        "en",
+        "zh-Hans"
+      ]
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://deskmesh.zhuwenq.cc/#software",
+      "name": "DeskMesh",
+      "url": "https://deskmesh.zhuwenq.cc/zh/",
+      "description": "用一个 MCP 服务连接局域网内的 macOS、Windows 和 Linux 测试机。让 AI Agent 发送构建产物、运行测试和查看真实界面，在主控上检查节点负载、流量和活动记录。",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "macOS 13+ (Apple Silicon), Windows x64, Linux x86-64",
+      "image": "https://deskmesh.zhuwenq.cc/media/preview.jpg",
+      "screenshot": "https://deskmesh.zhuwenq.cc/media/zh-topology.webp",
+      "downloadUrl": "https://github.com/Leonezz/deskmesh/releases/latest",
+      "sameAs": "https://github.com/Leonezz/deskmesh",
+      "license": "https://github.com/Leonezz/deskmesh/blob/main/LICENSE",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      }
+    },
+    {
+      "@type": "VideoObject",
+      "@id": "https://deskmesh.zhuwenq.cc/zh/#demo",
+      "name": "用 DeskMesh 连接测试机",
+      "description": "用示例设备演示如何配对测试机、接入编程助手并查看本地测试网络的负载与流量。",
+      "thumbnailUrl": [
+        "https://deskmesh.zhuwenq.cc/media/preview.jpg"
+      ],
+      "contentUrl": "https://deskmesh.zhuwenq.cc/media/deskmesh.mp4",
+      "uploadDate": "2026-12-23T19:21:23Z",
+      "duration": "PT36S",
+      "caption": [
+        { "@type": "MediaObject", "inLanguage": "en", "encodingFormat": "text/vtt", "contentUrl": "https://deskmesh.zhuwenq.cc/media/en.vtt" },
+        { "@type": "MediaObject", "inLanguage": "zh-Hans", "encodingFormat": "text/vtt", "contentUrl": "https://deskmesh.zhuwenq.cc/media/zh.vtt" }
+      ],
+      "inLanguage": "en"
+    }
+  ]
+}</script>
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+<header class="wrap mast">
+  <a class="wordmark" href="../zh/"><img width="37" height="37" src="../media/deskmesh.png" alt="">DeskMesh</a>
+  <nav aria-label="主导航">
+    <a href="#product">产品</a>
+    <a href="#start">快速开始</a>
+    <a href="#agent">接入 Agent</a>
+    <a href="#faq">常见问题</a>
+  </nav>
+  <div class="links">
+    <a href="../" class="language" lang="en" hreflang="en"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h12M8 2v3m4 0c-1.6 5.8-4.7 9.4-9.4 12M5 9c1.5 2.6 3.6 4.7 6.2 6M12 21l5-12 5 12m-8-4h6"/></svg>English</a>
+    <a href="https://github.com/Leonezz/deskmesh" class="github"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M12 1a11.2 11.2 0 0 0-3.54 21.83c.56.1.76-.24.76-.54v-2.14c-3.12.68-3.78-1.33-3.78-1.33-.5-1.3-1.24-1.64-1.24-1.64-1.02-.7.08-.69.08-.69 1.13.08 1.72 1.16 1.72 1.16 1 1.71 2.62 1.22 3.26.93.1-.72.39-1.22.71-1.5-2.49-.28-5.11-1.25-5.11-5.56 0-1.23.44-2.23 1.16-3.02-.11-.28-.5-1.42.11-2.97 0 0 .94-.3 3.08 1.15a10.72 10.72 0 0 1 5.62 0c2.13-1.45 3.07-1.15 3.07-1.15.62 1.55.23 2.69.12 2.97.72.79 1.15 1.79 1.15 3.02 0 4.32-2.62 5.27-5.12 5.55.4.35.76 1.04.76 2.1v3.12c0 .3.2.65.77.54A11.2 11.2 0 0 0 12 1Z"/></svg>GitHub<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+  </div>
+</header>
+<main id="main">
+  <section class="hero wrap">
+    <div class="pitch">
+      <div class="eyebrow"><i></i>基于 MCP 的跨平台桌面测试</div>
+      <h1>一个 Agent，<br><span>连接所有测试机。</span></h1>
+      <p>用一个 MCP 服务，把编程助手接到局域网里的 Mac、Windows 和 Linux 电脑上。发送构建包、启动应用，直接检查真机界面。</p>
+      <div class="actions">
+        <a class="action primary" href="#start"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>下载 DeskMesh</a>
+        <button type="button" class="action copy" data-copy="setup-text"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12.5" height="13" rx="2.5"/><path d="M15.5 5V4.5A1.5 1.5 0 0 0 14 3H5a2 2 0 0 0-2 2v9c0 .9.7 1.6 1.6 1.6H5"/></svg><span>复制给 Agent</span></button>
+      </div>
+      <div class="meta"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M12 1a11.2 11.2 0 0 0-3.54 21.83c.56.1.76-.24.76-.54v-2.14c-3.12.68-3.78-1.33-3.78-1.33-.5-1.3-1.24-1.64-1.24-1.64-1.02-.7.08-.69.08-.69 1.13.08 1.72 1.16 1.72 1.16 1 1.71 2.62 1.22 3.26.93.1-.72.39-1.22.71-1.5-2.49-.28-5.11-1.25-5.11-5.56 0-1.23.44-2.23 1.16-3.02-.11-.28-.5-1.42.11-2.97 0 0 .94-.3 3.08 1.15a10.72 10.72 0 0 1 5.62 0c2.13-1.45 3.07-1.15 3.07-1.15.62 1.55.23 2.69.12 2.97.72.79 1.15 1.79 1.15 3.02 0 4.32-2.62 5.27-5.12 5.55.4.35.76 1.04.76 2.1v3.12c0 .3.2.65.77.54A11.2 11.2 0 0 0 12 1Z"/></svg>开源<b>·</b>MIT<b>·</b><a href="#agent">查看接入指引<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a></div>
+    </div>
+    <div class="mesh">
+      <img src="../media/mesh.svg" width="600" height="300" alt="Mac 主控通过局域网连接一台 Windows 工作站和一个 Linux 节点" fetchpriority="high">
+      <span class="host-name mac" aria-hidden="true"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M17.1 1.4c.15 1.36-.45 2.73-1.2 3.65-.9 1-2.25 1.74-3.54 1.63-.13-1.3.49-2.62 1.26-3.5.87-.96 2.34-1.69 3.48-1.78zm3.94 15.29c-.35 1.23-.97 2.43-1.83 3.65-.91 1.3-1.8 2.45-3.25 2.5-1.37.02-1.85-.81-3.5-.81-1.61 0-2.13.78-3.45.85-1.37.05-2.42-1.29-3.32-2.6C3.9 17.75 2.51 13 4.3 9.95 5.16 8.37 6.86 7.3 8.7 7.27c1.38-.03 2.66.91 3.48.91.83 0 2.42-1.12 4.11-.98 1 .03 2.91.4 4.13 2.2-3.52 2.07-3.01 6.22.62 7.29Z"/></svg>macOS</span>
+      <span class="host-name win" aria-hidden="true"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M2 4.8 10 3.7v7.6H2zm9.1-1.3L22 2v9.3H11.1zM2 12.5h8v7.7L2 19.1zm9.1 0H22V22l-10.9-1.6z"/></svg>Windows</span>
+      <span class="host-name linux" aria-hidden="true"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 6 6-6 6m9 0h7"/></svg>Linux</span>
+    </div>
+  </section>
+
+  <section class="showcase wrap" id="product" aria-label="浏览 DeskMesh">
+    <div class="gallery-bar">
+      <div class="views" aria-label="应用界面" role="group">
+        <a href="../media/zh-topology.webp" data-view="topology" data-alt="DeskMesh 网络拓扑显示四台示例设备的延迟、CPU、内存和连接流量" data-caption="查看每台测试机的延迟、CPU、内存和连接速率。" aria-current="true"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="6" rx="1.4"/><rect x="2" y="16" width="6" height="6" rx="1.4"/><rect x="16" y="16" width="6" height="6" rx="1.4"/><path d="M12 8v4m-7 4v-4h14v4"/></svg>网络拓扑</a>
+        <a href="../media/zh-devices.webp" data-view="devices" data-alt="在 DeskMesh 中查看已配对 Windows 测试机的状态" data-caption="发送构建产物前，先确认目标设备能否连接、允许哪些操作。"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.5" width="20" height="14" rx="2.5"/><path d="M12 18v3m-4 0h8"/></svg>设备网络</a>
+        <a href="../media/zh-mcp.webp" data-view="mcp" data-alt="DeskMesh 的客户端配置和十个 MCP 工具" data-caption="复制一份配置即可接入所有已配对设备，也能查看全部十个工具。"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9v4a6 6 0 0 0 12 0V9zm3 0V4m6 5V4m-3 15v3"/></svg>MCP 接入</a>
+        <a href="../media/zh-activity.webp" data-view="activity" data-alt="DeskMesh 活动记录显示各台测试机收到的近期请求" data-caption="回看每次请求发到了哪台设备、执行是否成功。"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5m4 0v5l3 1.5"/></svg>活动记录</a>
+      </div>
+      <a id="demo" href="../media/deskmesh.mp4" data-play class="watch"><span><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M7.4 3.9C6.35 3.23 5 3.98 5 5.25v13.5c0 1.27 1.35 2.02 2.4 1.35l11.06-6.75a1.57 1.57 0 0 0 0-2.7Z"/></svg></span>观看演示<small>0:36</small></a>
+    </div>
+    <figure>
+      <div class="scene">
+        <a class="screen" href="../media/zh-topology.webp" target="_blank" rel="noopener" aria-label="在新标签页查看原尺寸截图">
+          <img class="app-shot" src="../media/zh-topology.webp" width="2400" height="1600" alt="DeskMesh 网络拓扑显示四台示例设备的延迟、CPU、内存和连接流量" fetchpriority="high">
+          <span class="enlarge"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9V5a2 2 0 0 1 2-2h4m6 0h4a2 2 0 0 1 2 2v4M3 15v4a2 2 0 0 0 2 2h4m6 0h4a2 2 0 0 0 2-2v-4"/></svg></span>
+        </a>
+      </div>
+      <figcaption><span id="feature-note" aria-live="polite">查看每台测试机的延迟、CPU、内存和连接速率。</span><span>示例设备 · 原生桌面应用</span></figcaption>
+    </figure>
+  </section>
+
+  <section class="wrap setup" id="start">
+    <div class="section-title">
+      <div class="eyebrow"><i></i>快速开始</div>
+      <h2>配对两台电脑，<br>完成第一次检查。</h2>
+      <p>选一台电脑运行编程助手，另一台用来测试。在两台电脑上分别安装 DeskMesh。</p>
+      <div class="platforms" id="downloads">
+        <a href="https://github.com/Leonezz/deskmesh/releases/latest" data-os="mac" aria-label="下载 DeskMesh macOS · Apple Silicon · DMG"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M17.1 1.4c.15 1.36-.45 2.73-1.2 3.65-.9 1-2.25 1.74-3.54 1.63-.13-1.3.49-2.62 1.26-3.5.87-.96 2.34-1.69 3.48-1.78zm3.94 15.29c-.35 1.23-.97 2.43-1.83 3.65-.91 1.3-1.8 2.45-3.25 2.5-1.37.02-1.85-.81-3.5-.81-1.61 0-2.13.78-3.45.85-1.37.05-2.42-1.29-3.32-2.6C3.9 17.75 2.51 13 4.3 9.95 5.16 8.37 6.86 7.3 8.7 7.27c1.38-.03 2.66.91 3.48.91.83 0 2.42-1.12 4.11-.98 1 .03 2.91.4 4.13 2.2-3.52 2.07-3.01 6.22.62 7.29Z"/></svg><span>macOS</span><small>Apple Silicon · DMG</small><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></a>
+        <a href="https://github.com/Leonezz/deskmesh/releases/latest" data-os="windows" aria-label="下载 DeskMesh Windows · x64 · MSI"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M2 4.8 10 3.7v7.6H2zm9.1-1.3L22 2v9.3H11.1zM2 12.5h8v7.7L2 19.1zm9.1 0H22V22l-10.9-1.6z"/></svg><span>Windows</span><small>x64 · MSI</small><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></a>
+        <a href="https://github.com/Leonezz/deskmesh/releases/latest" data-os="server" aria-label="下载 DeskMesh Linux · x86-64 · DEB"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h1m-1 10h1"/></svg><span>Linux</span><small>x86-64 · DEB</small><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></a>
+      </div>
+      <a class="versions" href="https://github.com/Leonezz/deskmesh/releases/latest">发行说明和文件校验<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+    </div>
+    <ol class="steps">
+      <li><h3>在测试机上启动节点</h3>
+        <p>打开「本机节点」，选择「只读」，点击「启动节点」。保留显示六位配对码的窗口。即使是只读模式，已配对主控仍可以取回文件和查看屏幕。</p>
+      </li>
+      <li><h3>在主控电脑上配对</h3>
+        <p>在「设备网络 → 添加设备」选择附近的测试机。核对两边显示的节点指纹，亲自输入配对码，点击「配对设备」。点「读取状态」确认能收到响应。</p>
+      </li>
+      <li><h3>接入你的编程助手</h3>
+        <p>保持主控运行。从「MCP 接入」复制生成的配置，合并到客户端已有的 MCP 服务列表。重载客户端后，让 Agent 调用 <code>list_nodes</code>。</p>
+        <a class="more" href="#agent">复制指引或 JSON 配置<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+      </li>
+    </ol>
+  </section>
+
+  <section id="agent" class="agent-band">
+    <div class="wrap agent">
+      <div class="section-title">
+        <div class="eyebrow"><i></i>给编程助手</div>
+        <h2>把接入步骤<br>交给 Agent。</h2>
+        <p>把接入指引粘贴给编程助手。是否安装由你确认，配对码由你输入。首次验证只会列出已配对设备。</p>
+        <a href="https://github.com/Leonezz/deskmesh/blob/main/crates/mcp-server/src/lib.rs" class="tool-source">查看十个 MCP 工具<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+      </div>
+      <div class="prompt-box">
+        <div class="prompt-nav" role="group" aria-label="选择复制内容">
+          <a href="#setup" data-panel="setup" aria-current="true">接入指引</a>
+          <a href="#check" data-panel="check">首次验证</a>
+          <a href="#test" data-panel="test">测试应用</a>
+          <a href="#json" data-panel="json">MCP JSON</a>
+        </div>
+        <section class="snippet" id="setup" aria-label="接入指引">
+          <p class="prompt" id="setup-text">请帮我把这台电脑配置为 DeskMesh 主控。先检查桌面应用和命令行程序。如果有缺失，请从 https://github.com/Leonezz/deskmesh/releases/latest 找出适用的安装包，等我确认后再安装。保持主控运行。在当前客户端的 MCP 配置里添加 deskmesh 命令行程序的绝对路径，参数为 ["mcp", "--transport", "stdio"]，保留已有服务。让我在测试机上启动只读节点，并亲自在主控输入配对码。不要向我索取配对码。重载客户端后，只调用一次 DeskMesh 的 list_nodes，报告已登记设备的名称和 ID，或说明阻塞原因。不要执行远程命令、传输文件或截屏。</p>
+          <button type="button" class="action primary" data-copy="setup-text"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12.5" height="13" rx="2.5"/><path d="M15.5 5V4.5A1.5 1.5 0 0 0 14 3H5a2 2 0 0 0-2 2v9c0 .9.7 1.6 1.6 1.6H5"/></svg><span>复制接入指引</span></button>
+        </section>
+        <section class="snippet" id="check" aria-label="首次验证">
+          <p class="prompt" id="check-text">请只调用一次 DeskMesh 的 list_nodes，列出每台已配对电脑的名称、ID 和操作系统。若列表为空，提醒我先配对。若工具或主控不可用，说明缺少什么。不要执行远程命令、传输文件或截屏。</p>
+          <p class="caution">这里读取主控登记表。需要确认当前是否在线，请用「读取状态」或「网络拓扑」。</p>
+          <button type="button" class="action primary" data-copy="check-text"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12.5" height="13" rx="2.5"/><path d="M15.5 5V4.5A1.5 1.5 0 0 0 14 3H5a2 2 0 0 0-2 2v9c0 .9.7 1.6 1.6 1.6H5"/></svg><span>复制验证指令</span></button>
+        </section>
+        <section class="snippet" id="test" aria-label="测试 Windows 应用">
+          <p class="prompt" id="test-text">帮我在已配对的 Windows 测试机上检查一个独立运行的桌面应用。 先只调用 DeskMesh 的 list_nodes，向我确认节点 ID、本地 .exe 文件、目标机上的新路径和预期窗口。 列出计划，等我同意上传、启动和截取一次屏幕后再继续。 获批后，用 push_file 传输并设置 overwrite=false，用 process_start 启动，再调用一次 image 模式的 screen_observe。 报告能确认的现象和进程 ID。遇到错误或权限提示就停下，不点击、不改权限、不换设备重试。</p>
+          <p class="caution">仅在隔离的测试账户上使用可信应用。需要在测试机上选择「测试模式」。截屏可能包含桌面上的其他信息，并发给模型服务商。</p>
+          <button type="button" class="action primary" data-copy="test-text"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12.5" height="13" rx="2.5"/><path d="M15.5 5V4.5A1.5 1.5 0 0 0 14 3H5a2 2 0 0 0-2 2v9c0 .9.7 1.6 1.6 1.6H5"/></svg><span>复制测试指令</span></button>
+        </section>
+        <section class="snippet" id="json" aria-label="MCP JSON">
+          <div class="preset"><label for="cli">命令行程序位置</label>
+            <select id="cli"><option value="path">PATH</option><option value="mac">macOS · DMG</option><option value="win">Windows · MSI</option><option value="linux">Linux · DEB</option></select>
+          </div>
+          <pre><code id="json-text">{
+  "mcpServers": {
+    "deskmesh": {
+      "command": "deskmesh",
+      "args": [
+        "mcp",
+        "--transport",
+        "stdio"
+      ]
+    }
+  }
+}</code></pre>
+          <p class="caution">适用于使用 mcpServers 的客户端。请与本机「MCP 接入」中的路径核对，保留已有服务，仅合并 deskmesh 条目。</p>
+          <button type="button" class="action primary" data-copy="json-text"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12.5" height="13" rx="2.5"/><path d="M15.5 5V4.5A1.5 1.5 0 0 0 14 3H5a2 2 0 0 0-2 2v9c0 .9.7 1.6 1.6 1.6H5"/></svg><span>复制 JSON</span></button>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq" class="wrap faq">
+    <div class="section-title">
+      <div class="eyebrow"><i></i>常见问题</div>
+      <h2>开始前，你可能想知道。</h2>
+      <a href="https://github.com/Leonezz/deskmesh#quick-start" class="more">阅读完整指南<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+    </div>
+    <div class="answers">
+      <details>
+        <summary>DeskMesh 连接的是哪些设备？</summary>
+        <p>运行 MCP 客户端的电脑是主控，每台测试机运行一个 DeskMesh 节点。主控上的同一个 MCP 服务为已配对的电脑提供十个工具，支持文件传输、命令执行、进程管理、屏幕观察、界面操作和已配置的虚拟机快照还原。</p>
+      </details>
+      <details>
+        <summary>只读模式下，Agent 可以看到什么？</summary>
+        <p>只读模式仍允许截屏、查看界面和取回文件。测试模式还允许上传、执行命令和操作界面，并过滤部分命令。完全控制会取消这层过滤。权限只能在节点本机设置，建议使用独立测试账户或虚拟机。</p>
+      </details>
+      <details>
+        <summary>数据会离开局域网吗？</summary>
+        <p>文件通过双向 TLS 认证的 QUIC 连接在主控与节点间直接传输，并校验 SHA-256。传输本身不会把文件内容送入模型。截屏、命令输出等工具返回值仍可能发送给你使用的模型服务商。请只配对可信电脑。</p>
+      </details>
+      <details>
+        <summary>附近设备里找不到测试机怎么办？</summary>
+        <p>确保测试机与主控在同一网络，且节点已启动。在节点上点「连接地址」，将对应的局域网地址和端口填入主控的「设备网络」。默认端口是 UDP 48120。通过命令行启动多个节点时，请给每个节点设置不同的名称。</p>
+      </details>
+      <details>
+        <summary>拓扑图统计的是整机流量吗？</summary>
+        <p>拓扑图展示主控与各节点之间的连接。流量只统计当前 DeskMesh 连接，包含协议和采样通信。CPU 和内存反映节点整机负载。打开拓扑页时默认每五秒采样一次，离开即清空图表历史。缺少指标时，请检查两端是否都已升级。</p>
+      </details>
+    </div>
+  </section>
+  <dialog id="tour" aria-labelledby="tour-heading">
+    <div class="tour-title"><h2 id="tour-heading">DeskMesh 使用演示</h2>
+      <button type="button" id="close-tour" aria-label="关闭视频" autofocus><svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </div>
+    <video controls playsinline muted preload="none" width="1600" height="900" poster="../media/preview.jpg" aria-label="使用示例设备演示 DeskMesh">
+      <source src="../media/deskmesh.mp4" type="video/mp4">
+      <track kind="captions" src="../media/en.vtt" srclang="en" label="English">
+      <track kind="captions" src="../media/zh.vtt" srclang="zh" label="中文" default>
+      <a href="../media/deskmesh.mp4">打开 MP4 视频</a>
+    </video>
+    <div class="tour-footer"><span>原生桌面应用 · 示例设备</span><a href="../media/deskmesh.mp4" download>下载 MP4<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></a></div>
+  </dialog>
+</main>
+<footer>
+  <div class="wrap footer">
+    <a class="wordmark" href="../zh/"><img width="31" height="31" src="../media/deskmesh.png" alt="">DeskMesh</a>
+    <a href="https://github.com/Leonezz/deskmesh/blob/main/LICENSE">MIT 许可证</a>
+    <a href="https://github.com/Leonezz/deskmesh/releases">发布记录</a>
+    <a href="https://github.com/Leonezz/deskmesh/issues">问题反馈</a>
+    <a href="https://github.com/Leonezz/deskmesh">GitHub<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+  </div>
+</footer>
+<p id="feedback" role="status" aria-live="polite" aria-atomic="true"></p>
+</body>
+</html>

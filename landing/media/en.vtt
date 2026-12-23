@@ -1,0 +1,40 @@
+WEBVTT
+
+00:00:00.050 --> 00:00:03.450
+Test on paired computers through one MCP server.
+
+00:00:03.550 --> 00:00:05.800
+On the test PC, start a read-only node.
+
+00:00:05.860 --> 00:00:07.720
+Keep the pairing code private.
+
+00:00:07.800 --> 00:00:10.400
+On the controller, add a nearby device.
+
+00:00:10.450 --> 00:00:13.700
+Compare fingerprints, then enter the code yourself.
+
+00:00:13.850 --> 00:00:15.800
+Pairing saves the device.
+
+00:00:15.850 --> 00:00:18.450
+Check status to confirm it responds.
+
+00:00:18.550 --> 00:00:21.150
+Copy the MCP entry into your client.
+
+00:00:21.200 --> 00:00:24.460
+Reload and call list_nodes to see paired devices.
+
+00:00:24.550 --> 00:00:27.190
+Compare live connections on the map.
+
+00:00:27.230 --> 00:00:29.250
+Select a node to check its load.
+
+00:00:29.300 --> 00:00:31.680
+Traffic covers the DeskMesh link only.
+
+00:00:31.800 --> 00:00:35.970
+Review recent requests and results in Activity.

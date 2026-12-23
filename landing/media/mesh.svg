@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="600" height="300" viewBox="0 0 500 250">
+  <defs>
+    <linearGradient id="alloy" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#ccdcff"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2=".4">
+      <stop stop-color="#91adec"/><stop offset=".55" stop-color="#f4f9ff"/><stop offset="1" stop-color="#a9c0ed"/>
+    </linearGradient>
+    <linearGradient id="display" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#243c91"/><stop offset=".52" stop-color="#385efe"/><stop offset="1" stop-color="#5acdfb"/>
+    </linearGradient>
+    <linearGradient id="terminal" x1=".2" y1="0" x2="1" y2="1">
+      <stop stop-color="#638dff"/><stop offset=".64" stop-color="#355eec"/><stop offset="1" stop-color="#182e9c"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1=".2" x2="1" y2="1">
+      <stop stop-color="#91afff"/><stop offset="1" stop-color="#6786dd"/>
+    </linearGradient>
+    <linearGradient id="pulse" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#9296ff"/><stop offset=".5" stop-color="#2e66ff"/><stop offset="1" stop-color="#36c8e3"/>
+    </linearGradient>
+    <radialGradient id="shadow">
+      <stop stop-color="#4563c8" stop-opacity=".36"/><stop offset="1" stop-color="#436aff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="fade">
+      <stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" patternUnits="userSpaceOnUse" width="66" height="34">
+      <path d="M0 17L33 0L66 17L33 34Z" fill="none" stroke="#6488df" stroke-width=".7"/>
+      <circle cx="33" cy="0" r="1.7" fill="#547dec"/>
+    </pattern>
+    <pattern id="keys" patternUnits="userSpaceOnUse" width="6.9" height="5.7">
+      <rect width="5.7" height="4.5" rx=".8" fill="#5773b7"/>
+    </pattern>
+    <mask id="veil"><ellipse cx="272" cy="133" rx="270" ry="160" fill="url(#fade)"/></mask>
+    <clipPath id="glass"><rect x="4" y="4" width="101" height="62" rx="2"/></clipPath>
+    <g id="flash" fill="#6591f8"><path d="M0-5Q.5-.5 5 0Q.5.5 0 5Q-.5.5-5 0Q-.5-.5 0-5"/></g>
+    <g id="server">
+      <path d="M-51 0V11Q-51 13-48 15L-3 37Q0 39 3 37L48 15Q51 13 51 11V0Z" fill="url(#side)" stroke="#7797e0" stroke-width=".8"/>
+      <path d="M0 25v13l-48-23q-3-2-3-4V0Z" fill="#c1d5ff"/>
+      <path d="M-49 -3L-3 -26Q0-27 3-26L49-3Q54 0 49 3L3 26Q0 27-3 26L-49 3Q-54 0-49-3Z" fill="url(#alloy)" stroke="#fff" stroke-width="1.4"/>
+      <g transform="matrix(1 .49 0 1 -44 7)">
+        <rect width="33" height="6" rx="2.2" fill="#37549e"/>
+        <circle cx="4" cy="3" r="1.2" fill="#75ffce"/><circle cx="8" cy="3" r="1.2" fill="#6be5ff"/>
+        <path d="M18 3h11" stroke="#8daaff" stroke-linecap="round" stroke-width="1.4"/>
+      </g>
+      <path d="M10 28l27-13.2" stroke="#4d6abc" stroke-width="2" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect width="500" height="250" fill="url(#grid)" opacity=".42" mask="url(#veil)"/>
+  <!-- Routed links converge on the central switch. -->
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M51 166l90-46q4-2 8 0l29 15q4 2 8 0l116-60 119 61 63-32M97 197l69 36 58-30M297 187l66 34 93-48" stroke="#84a4ff" stroke-dasharray="3 5" opacity=".72"/>
+    <path id="links" d="M146 179l66-34q5-3 11 0l41 21 75-39M264 166l47 24q5 3 11 0l31-16q5-3 11 0l42 22" stroke="url(#pulse)" stroke-width="2.5"/>
+    <use xlink:href="#links" stroke="#fff" stroke-width=".7" stroke-dasharray="3 9"/>
+  </g>
+  <g fill="#4c80fd" stroke="#fff" stroke-width="1.5">
+    <circle cx="217" cy="144" r="3.8"/><circle cx="312" cy="141.5" r="3.8"/>
+    <circle cx="316.5" cy="191" r="3.8"/><circle cx="179" cy="134.5" r="2.6"/>
+    <circle cx="421" cy="136" r="2.6"/>
+  </g>
+  <!-- Monitor -->
+  <ellipse cx="337" cy="138" rx="84" ry="28" fill="url(#shadow)"/>
+  <path d="M307 130v3l39 20 20-10v-3Z" fill="#7192d5"/>
+  <path d="M307 130l19-10 40 20-20 10Z" fill="url(#alloy)" stroke="#fff"/>
+  <path d="M326 95l23 12v29l-7 3-22-11 6-3Z" fill="url(#side)"/>
+  <path d="M326 101l17 9v24l-4 3-19-9 6-3Z" fill="url(#rim)"/>
+  <path d="M281 22l5-2q3-2 7 0l101 51q4 2 4 7v65q0 4-3 5l-6 3Z" fill="url(#rim)" stroke="#83a0e0" stroke-width="1"/>
+  <g transform="matrix(1 .5 0 1 280 21)">
+    <rect width="112" height="76" rx="5" fill="#283c78"/>
+    <rect x="1" y="1" width="110" height="75" rx="4" fill="#192f69" stroke="#536bac" stroke-width=".8"/>
+    <g transform="scale(1.03 1.05)" clip-path="url(#glass)">
+      <rect x="4" y="4" width="101" height="62" fill="url(#display)"/>
+      <path d="M-10 49Q36 78 52 36T123 5V80H-10" fill="#759aff"/>
+      <path d="M-12 42Q29 88 64 34Q90 0 119 29V80H-12" fill="#a9d9ff"/>
+      <path d="M-4 47Q28 80 62 46T115 38V77H-4" fill="#73ccff"/>
+      <path d="M4 63Q41 76 69 48T113 51V78H4" fill="#4576f9"/>
+      <path d="M57 66Q86 37 111 48V70" fill="#294bc9"/>
+    </g>
+    <circle cx="56" cy="72" r="1" fill="#9ed2ff"/>
+  </g>
+  <!-- Laptop and keyboard -->
+  <ellipse cx="131" cy="190" rx="105" ry="40" fill="url(#shadow)"/>
+  <path d="M55 179l1-71q0-4 4-6l94-47q5-2 10 2l-4 76-100 51Z" fill="url(#rim)" stroke="#819edb" stroke-width="1"/>
+  <g transform="matrix(1 -.5 0 1 59 106)">
+    <rect width="106" height="77" rx="5" fill="#263c78"/>
+    <rect x="1" y="1" width="104" height="76" rx="4" fill="#17265a"/>
+    <rect x="4" y="4" width="98" height="68" rx="2" fill="url(#terminal)"/>
+    <rect x="18" y="15" width="69" height="45" rx="4" fill="#122978" fill-opacity=".69" stroke="#a6c4ff" stroke-width="1"/>
+    <g fill="#cfe4ff"><circle cx="24" cy="21" r="1.3"/><circle cx="28.5" cy="21" r="1.3"/><circle cx="33" cy="21" r="1.3"/></g>
+    <path d="M24 31l4 3-4 3M32 37h9" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+    <path d="M25 44h32M25 50h13" stroke="#6cf0d5" stroke-width="2.3" stroke-linecap="round"/>
+    <path d="M44 50h25" stroke="#8eaefa" stroke-width="2.3" stroke-linecap="round"/>
+  </g>
+  <path d="M57 182v3q0 2 3 4l56 28q6 3 12 0l96-48q3-2 3-5v-3Z" fill="url(#side)"/>
+  <path d="M57 182l61 31q3 1 6 0l103-52-62-31-105 51Z" fill="url(#alloy)" stroke="#99b4f3"/>
+  <g transform="matrix(1 -.5 1 .5 69 181)">
+    <rect width="90" height="32" rx="2" fill="url(#keys)"/>
+    <rect x="28" y="35" width="34" height="16" rx="2" fill="#c2d5fb" stroke="#97afe0"/>
+  </g>
+  <path d="M90 202l8 4M103 208l5 2.5" stroke="#4969b0" stroke-width="1.7" stroke-linecap="round"/>
+  <!-- Mini server stack -->
+  <ellipse cx="399" cy="210" rx="78" ry="32" fill="url(#shadow)"/>
+  <use xlink:href="#server" x="398" y="192"/>
+  <use xlink:href="#server" x="398" y="177"/>
+  <use xlink:href="#server" x="398" y="162"/>
+  <path d="M386 162l12-6 12 6-12 6Z" fill="#afc7ff" stroke="#99b7ff"/>
+  <!-- Switch with the DeskMesh mark -->
+  <ellipse cx="264" cy="165" rx="50" ry="21" fill="url(#shadow)"/>
+  <path d="M228 151v9q0 3 4 5l27 14q5 3 10 0l27-14q4-2 4-5v-9Z" fill="#2f4cbe"/>
+  <path d="M228 151l36 18v12q-3 0-5-2l-27-14q-4-2-4-5Z" fill="#6794ff"/>
+  <path d="M231 148l28-14q5-3 10 0l28 14q6 3 0 6l-28 14q-5 3-10 0l-28-14q-6-3 0-6Z" fill="url(#display)" stroke="#bddcff" stroke-width="1.5"/>
+  <g stroke="#e1faff" stroke-width="1.5" fill="none" stroke-linejoin="round">
+    <path d="M249 154l16-12 14 13-30-1 15-4 1-8m-1 8 15 5"/>
+    <g fill="#fff" stroke="none"><ellipse cx="249" cy="154" rx="3.7" ry="2.4"/><ellipse cx="265" cy="142" rx="3.7" ry="2.4"/><ellipse cx="279" cy="155" rx="3.7" ry="2.4"/><ellipse cx="264" cy="150" rx="4" ry="2.7"/></g>
+  </g>
+  <use xlink:href="#flash" x="97" y="54"/><use xlink:href="#flash" x="230" y="76"/>
+  <use xlink:href="#flash" x="431" y="68"/><use xlink:href="#flash" x="248" y="213"/>
+  <g fill="#7599fb"><circle cx="192" cy="42" r="2.3"/><circle cx="464" cy="133" r="2.3"/><circle cx="65" cy="76" r="1.8"/></g>
+</svg>
