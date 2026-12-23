@@ -1,0 +1,54 @@
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths: ["landing/**", ".github/workflows/pages.yml"]
+  pull_request:
+    branches: [main]
+    paths: ["landing/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check public pages and media
+        working-directory: landing
+        run: |
+          for file in index.html zh/index.html style.css site.js robots.txt sitemap.xml \
+            media/{deskmesh.mp4,deskmesh.png,preview.jpg,mesh.svg,walkthrough.gif,en.vtt,zh.vtt} \
+            media/{,zh-}{topology,devices,mcp,activity}.webp; do
+            test -s "$file" || { echo "Missing $file"; exit 1; }
+          done
+          node --check site.js
+          python3 -c 'import xml.etree.ElementTree as ET; ET.parse("sitemap.xml")'
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: landing
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - name: Publish DeskMesh
+        id: publish
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

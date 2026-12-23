@@ -1,170 +1,196 @@
+<div align="center">
+
+<img src="landing/media/deskmesh.png" width="76" height="76" alt="">
+
 # DeskMesh
 
-> **LAN-native cross-platform desktop mesh & unified MCP control plane for AI agents (Rust + GPUI).**
-> 面向 AI Agent 的跨平台局域网桌面网格与统一 MCP 控制平面（Rust + GPUI）。
+**Test desktop apps on real computers through one MCP server.**
 
-DeskMesh lets an AI coding agent on your primary machine (e.g., macOS) discover, pair with, transfer installers to, execute commands on, and visually test GUI apps across your Windows and Linux machines — all through a single native binary and a single aggregated MCP server.
+[Website](https://deskmesh.zhuwenq.cc/) · [Download](https://github.com/Leonezz/deskmesh/releases/latest) · [Watch the demo](https://deskmesh.zhuwenq.cc/#demo) · [Copy the agent setup](#set-up-with-an-agent) · [中文指南](https://deskmesh.zhuwenq.cc/zh/)
 
----
+</div>
 
-## Key Design Principles
+DeskMesh connects your coding agent to paired **macOS, Windows and Linux** computers on your local network. Send a build to a test PC, launch it, inspect the screen and bring back the logs without leaving your workstation. The agent uses one [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for every paired device.
 
-- **One binary, two roles**: Run as a **Controller** (on your primary workstation) or a **Node** (on each test machine).
-- **Decoupled headless core**: The daemon, transport, execution engine, and MCP server never depend on GPUI, so headless Linux servers, Windows Session 0 services, and `stdio` MCP subprocesses run without a GPU context.
-- **Zero-config discovery, strong security**: mDNS (`_deskmesh._tcp.local.`) discovers LAN peers automatically; first-time trust uses a 6-digit SPAKE2 pairing code that exchanges long-term Ed25519 / mTLS certificates.
-- **Control/data separation**: Large installers and logs stream directly over dedicated QUIC streams with SHA-256 verification — never routed through LLM context windows.
-- **Human-in-the-loop safety**: Every Node exposes permission tiers (`ReadOnly`, `TestMode`, `FullControl`), an audit timeline, and a hardware/UI emergency Kill Switch.
+在一台主控电脑上，让 AI Agent 通过同一个 MCP 服务，把构建产物发到局域网里的测试机、检查真实界面并取回日志。[安装与配对](https://deskmesh.zhuwenq.cc/zh/#start) · [复制给 Agent](https://deskmesh.zhuwenq.cc/zh/#agent)
 
----
+[![DeskMesh topology with four sample computers, per-device latency, CPU, memory and transfer rates](landing/media/topology.webp)](https://deskmesh.zhuwenq.cc/#product)
 
-## Architecture Overview
+*The native DeskMesh app with sample devices. Topology measures each device's current connection to the controller. The graph excludes traffic from other apps.*
+
+## What can I do with DeskMesh?
+
+| On your workstation | On a paired test machine |
+| --- | --- |
+| Send a build and retrieve the logs | Transfer files directly over QUIC with SHA-256 checks. File contents stay out of the model context during transfer. |
+| Check how a build actually looks | Launch an app, request a screenshot or accessibility tree, and exercise the UI where supported. |
+| Choose a machine before a test | Check reachability, latency, CPU, memory, uptime and transfer rates in **Topology**. |
+| Review what ran | Inspect recent requests in **Activity**. Set permissions on the test machine and use **Emergency stop** to pause remote work. |
+
+[![Short DeskMesh walkthrough showing device selection, MCP setup and network activity](landing/media/walkthrough.gif)](https://deskmesh.zhuwenq.cc/#demo)
+
+[Watch the full walkthrough with captions](https://deskmesh.zhuwenq.cc/#demo) · [Download the MP4](https://deskmesh.zhuwenq.cc/media/deskmesh.mp4)
+
+## Quick start
+
+Use two computers on the same trusted network. Your **controller** runs the MCP client. A **node** is a computer you want to test on. Both roles come in the same installer.
+
+1. **Install DeskMesh on both computers.** Choose the appropriate [latest release](https://github.com/Leonezz/deskmesh/releases/latest) for each. Open DeskMesh on the controller and leave it running.
+2. **On the test machine**, open **Local node**. Choose **Read only** before pressing **Start node**. Keep the six-digit pairing code on that screen.
+3. **On the controller**, open **Devices → Add device**, select the nearby machine and compare its fingerprint with the one on the node. Enter the code yourself within three minutes. Click **Pair device**, then **Check status**. If discovery is unavailable, use the node's LAN address from **Show IPs** and its port (default UDP 48120).
+4. **Connect your MCP client.** Under **MCP setup**, copy the JSON entry generated for your installation. Merge the `deskmesh` entry into your client's server configuration and reload the client. Ask the agent to run the [first check](#first-check).
+
+| Platform | Installer | Where to start |
+| --- | --- | --- |
+| macOS 13+ on Apple Silicon | DMG | Drag DeskMesh to Applications. The CLI is in `/Applications/DeskMesh.app/Contents/MacOS/deskmesh`. |
+| Windows x64 | MSI | Open DeskMesh from Start. Open a new terminal for the updated PATH. |
+| Debian / Ubuntu x86-64 | DEB | Install with `sudo apt install ./deskmesh_*_amd64.deb` from a directory containing one matching package. Minimal systems also need `libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0`. |
+
+**Permissions matter.** Read only still permits screen observation and file retrieval. Test mode also allows commands, uploads and UI input with some command filtering. Full control removes that filtering. Only pair computers you trust, and use an isolated test account or VM for changes. Check the OS permissions on the node before using screen or input tools.
+
+<details>
+<summary>View the native device and MCP setup screens</summary>
+
+![DeskMesh showing a paired Windows test computer and its checked permissions](landing/media/devices.webp)
+
+![DeskMesh MCP setup showing the stdio configuration and tool list](landing/media/mcp.webp)
+
+</details>
+
+## Set up with an agent
+
+Copy this request into the coding assistant that can configure your local MCP client. The agent should stop for installation approval and let you handle pairing.
 
 ```text
-                ┌────────────────────────────────────────────────────┐
-                │                 Controller (macOS)                 │
-                │                                                    │
-                │  [AI Agent] ──(MCP stdio / HTTP)──▶ [mcp-server]   │
-                │                                          │         │
-                │  [GPUI Desktop App] ◀───(Local IPC)──────┤         │
-                │                                          ▼         │
-                │                                  [controller-core] │
-                └──────────────────────────────────────────┬─────────┘
-                                                           │
-                    mDNS discovery + 6-digit SPAKE2 + QUIC/mTLS direct link
-                                     ┌─────────────────────┴─────────────────────┐
-                                     ▼                                           ▼
-                    ┌─────────────────────────────────┐         ┌─────────────────────────────────┐
-                    │         Windows Node            │         │          Linux Node             │
-                    │  [GPUI Tray/Panel] ◀─(Pipe)─┐   │         │  [GPUI Tray/Panel] ◀─(UDS)─┐    │
-                    │  [Desktop Worker (UIA/DXGI)]    │         │  [Desktop Worker (X11/    │    │
-                    │           ▲ (Named Pipe)        │         │    AT-SPI / Portal)]      │    │
-                    │  [Node Daemon (QUIC/File/Shell)]│         │  [Node Daemon (QUIC/File/ │    │
-                    └─────────────────────────────────┘         │    Shell)] (headless ok)  │    │
-                                                                └─────────────────────────────────┘
+Help me set up this computer as a DeskMesh controller.
+Check for the desktop app and CLI first.
+If either is missing, show me the matching installer from https://github.com/Leonezz/deskmesh/releases/latest and wait for my approval to install it.
+Keep the controller running.
+Add the absolute path of the deskmesh CLI with arguments ["mcp", "--transport", "stdio"] to this client's MCP configuration, preserving all other servers.
+Let me start a Read only node on the test computer and enter the pairing code myself.
+Never ask for the code.
+After the client reloads, call only DeskMesh's list_nodes once.
+Report the registered device names and IDs or explain what blocked setup.
+Do not run remote commands, transfer files or capture screens.
 ```
 
----
-
-## Workspace Layout
+### First check
 
 ```text
-deskmesh/
-├── Cargo.toml                  # Workspace root & shared dependency pins
-├── docs/
-│   ├── ARCHITECTURE.md         # System architecture & platform strategies
-│   ├── PROTOCOL.md             # mDNS, SPAKE2/mTLS, QUIC framing & MCP tool schemas
-│   └── ROADMAP.md              # Milestones M0–M4 and acceptance criteria
-├── crates/
-│   ├── core-protocol/          # Shared types, RPC frames, file transfer & MCP specs
-│   ├── core-crypto/            # Identity fingerprints, SPAKE2 pairing & mTLS trust store
-│   ├── core-discovery/         # mDNS discovery trait & service constants
-│   ├── core-transport/         # QUIC multiplex stream kinds & transfer progress
-│   ├── exec-engine/            # Cross-platform Shell / PTY & process manager traits
-│   ├── gui-engine/             # Cross-platform screen observation & UI action traits
-│   ├── node-daemon/            # Node runtime config & atomic KillSwitch
-│   ├── controller/             # Controller config & paired/discovered NodeRegistry
-│   └── mcp-server/             # Aggregated MCP server spec & transport config
-└── apps/
-    ├── cli/                    # Unified headless binary (`deskmesh`)
-    └── desktop/                # Native Rust GPUI app (`deskmesh-desktop`, `gpui-kit` + `gpui-component`)
+Call only DeskMesh's list_nodes once.
+Show the name, ID and operating system of each paired computer.
+If the list is empty, ask me to pair a device.
+If the tool or controller is unavailable, explain what is missing.
+Do not run remote commands, transfer files or capture screens.
 ```
 
----
+`list_nodes` returns the controller's paired-device registry. For a live check, select **Check status** or open **Topology**. A missing metric appears as a dash. Update and restart both ends for CPU and memory readings. Sampling defaults to five seconds while Topology is open. Leaving the page clears its history.
 
-## Quickstart
+### Try a Windows build
 
-### 0. Install Prebuilt Releases (macOS / Linux / Windows)
-Download native installers directly from [GitHub Releases](https://github.com/Leonezz/deskmesh/releases/latest):
-- **macOS (Apple Silicon)**: `DeskMesh-vX.Y.Z-aarch64-apple-darwin.dmg` (Developer ID signed & notarized)
-- **Ubuntu / Debian (x86_64)**: `sudo apt install ./deskmesh_X.Y.Z_amd64.deb`
-- **Windows (x86_64)**: `DeskMesh-vX.Y.Z-x86_64-pc-windows-msvc.msi`
+Use a trusted standalone app in an isolated Windows test account. Choose **Test mode** on that node for this step. A screenshot may include other windows and may reach your model provider. [Copy the test prompt on the website](https://deskmesh.zhuwenq.cc/#test).
 
-Or use the one-line installer (CLI + Desktop):
-```bash
-# macOS / Linux
-curl -fsSL https://github.com/Leonezz/deskmesh/releases/latest/download/install.sh | sh
-```
-```powershell
-# Windows (PowerShell)
-irm https://github.com/Leonezz/deskmesh/releases/latest/download/install.ps1 | iex
+```text
+Help me check a standalone Windows app on a paired test PC.
+Call only DeskMesh’s list_nodes first. Ask me to confirm the node ID, local .exe, a new destination path and the window I expect.
+Show me the plan and wait for approval to upload, launch and take one screenshot.
+After approval, use push_file with overwrite=false, process_start and screen_observe in image mode.
+Report what you can verify and the process ID. Stop on any error or permission prompt. Do not click, change permissions or retry on another device.
 ```
 
-### 1. Run a Node on your target Windows / Linux machine
-```bash
-cargo run -p deskmesh -- node --name win-test --permission test-mode
-# Prints a one-time 6-digit SPAKE2 pairing code and listen address (default 48120/udp)
-```
+<details>
+<summary>Configure an MCP client manually</summary>
 
-### 2. Start the Controller (or GPUI Desktop App) on your Mac
-```bash
-# Headless controller daemon (IPC + live mDNS)
-cargo run -p deskmesh -- controller
+For clients that use `mcpServers`, this example assumes the CLI is on the client's PATH. Otherwise use its absolute path. The desktop app supplies it under **MCP setup** when installed alongside the CLI.
 
-# Pair with the node using its address and 6-digit code
-cargo run -p deskmesh -- pair 192.168.1.42:48120 482913
-
-# Or launch the native GPUI desktop console (gpui-kit + gpui-component)
-cargo run -p deskmesh-desktop
-```
-
-### 3. Connect Your AI Agent (Single Unified MCP Server)
-Add DeskMesh to Claude Code, Cursor, Claude Desktop, or Antigravity:
 ```json
 {
   "mcpServers": {
     "deskmesh": {
       "command": "deskmesh",
-      "args": ["mcp", "--transport", "stdio"]
+      "args": [
+        "mcp",
+        "--transport",
+        "stdio"
+      ]
     }
   }
 }
 ```
-Or expose Streamable HTTP:
-```bash
-deskmesh mcp --transport http --bind 127.0.0.1:48121
+
+Keep the desktop controller or `deskmesh controller` running. The MCP subprocess connects to it over local IPC. For clients that need Streamable HTTP, run `deskmesh mcp --transport http --bind 127.0.0.1:48121` on the controller.
+
+</details>
+
+<details>
+<summary>Use the CLI without the desktop app</summary>
+
+The release scripts install both binaries. Review the [shell installer](packaging/install.sh) or [PowerShell installer](packaging/install.ps1) before running it.
+
+```sh
+# macOS or Linux
+curl -fsSL https://github.com/Leonezz/deskmesh/releases/latest/download/install.sh | sh
 ```
 
-### 4. Verify & Run Tests
-```bash
-cargo test --workspace
-cargo run -p deskmesh -- --help
-cargo run -p deskmesh -- status
+```powershell
+# Windows PowerShell
+irm https://github.com/Leonezz/deskmesh/releases/latest/download/install.ps1 | iex
 ```
 
-### 5. OTA Self-Update
-```bash
-# Check latest GitHub release
-deskmesh update --check
+On each test machine, use a distinct node name and leave this process running.
 
-# Update from GitHub Releases and restart node service
-deskmesh update --from-github --restart-service
-
-# LAN/offline OTA update from a Controller-pushed binary with SHA-256 verification
-deskmesh update --from-file /tmp/deskmesh.new --sha256 <hex> --restart-service
+```sh
+deskmesh node --name win-qa --permission read-only
 ```
 
-### Linux Build Prerequisites (for `deskmesh-desktop`)
+On the main workstation, run the controller in one terminal.
 
-On Ubuntu/Debian, install the system libraries required by GPUI before building `deskmesh-desktop`:
+```sh
+deskmesh controller
+```
 
-```bash
+In another terminal on the controller, replace the example address and code with the values shown on the node.
+
+```sh
+deskmesh pair 192.0.2.11:48120 123456
+deskmesh status
+```
+
+Use `deskmesh update --check` to look for updates. `deskmesh update --from-github` updates the CLI only. For the desktop app install the new release package. Offline CLI updates support `deskmesh update --from-file /path/to/deskmesh.new --sha256 <hex>`.
+
+</details>
+
+## How it works
+
+The Rust controller discovers nearby devices with mDNS, pairs with a one-time code and communicates with trusted nodes over QUIC and mutual TLS. The GPUI desktop app and the MCP server share the same controller. The headless core runs without a GPU. Screen and UI automation require a suitable desktop session and platform permissions.
+
+| MCP tools | Purpose |
+| --- | --- |
+| `list_nodes` | List paired computers |
+| `push_file`, `pull_file` | Exchange builds and test artifacts |
+| `exec_command`, `process_start`, `process_poll`, `process_kill` | Run a command or manage a process |
+| `screen_observe`, `ui_action` | Inspect the desktop or interact with an app |
+| `rollback_snapshot` | Restore a previously configured test VM snapshot |
+
+See [MCP tool definitions](crates/mcp-server/src/lib.rs), [architecture](docs/ARCHITECTURE.md), [protocol](docs/PROTOCOL.md), [packaging and VM setup](docs/PACKAGING.md) and the [roadmap](docs/ROADMAP.md).
+
+## Build from source
+
+The workspace contains the [CLI](apps/cli), [desktop app](apps/desktop) and [shared crates](crates). Install the project's [Rust toolchain](rust-toolchain.toml). Building the desktop app on Debian or Ubuntu also requires the following packages.
+
+```sh
 sudo apt-get install -y \
   libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-dev \
   libwayland-dev libvulkan-dev libfontconfig1-dev libasound2-dev pkg-config
 ```
 
-The headless workspace (`cargo test --workspace --exclude deskmesh-desktop` and `cargo build -p deskmesh`) requires no GUI system dependencies.
+```sh
+cargo build --locked -p deskmesh -p deskmesh-desktop
+cargo test --locked --workspace
+cargo run -p deskmesh-desktop
+```
 
----
-
-## Documentation & Roadmap
-
-- [Architecture Design (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)
-- [Protocol & MCP Contracts (`docs/PROTOCOL.md`)](docs/PROTOCOL.md)
-- [Packaging, Signing & VM Snapshots (`docs/PACKAGING.md`)](docs/PACKAGING.md)
-- [Roadmap (`docs/ROADMAP.md`)](docs/ROADMAP.md)
-
-All 10 unified MCP tools (`list_nodes`, `push_file`, `pull_file`, `exec_command`, `process_start`, `process_poll`, `process_kill`, `screen_observe`, `ui_action`, `rollback_snapshot`) and milestones **M0–M4** are implemented. See [GitHub Milestones](https://github.com/Leonezz/deskmesh/milestones).
+For a headless build run `cargo build --locked -p deskmesh` and `cargo test --locked --workspace --exclude deskmesh-desktop`.
 
 ## License
 

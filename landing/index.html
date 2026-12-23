@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DeskMesh — Cross-platform desktop testing for AI agents</title>
+  <meta name="description" content="Connect your AI agent to macOS, Windows and Linux computers with one MCP server. Transfer builds, run tests and inspect real desktops on your local network.">
+  <meta name="theme-color" content="#fcfcfe">
+  <link rel="canonical" href="https://deskmesh.zhuwenq.cc/">
+  <link rel="alternate" hreflang="en" href="https://deskmesh.zhuwenq.cc/">
+  <link rel="alternate" hreflang="zh-Hans" href="https://deskmesh.zhuwenq.cc/zh/">
+  <link rel="alternate" hreflang="x-default" href="https://deskmesh.zhuwenq.cc/">
+  <link rel="icon" type="image/png" href="./media/deskmesh.png">
+  <link rel="apple-touch-icon" href="./media/deskmesh.png">
+  <meta property="og:site_name" content="DeskMesh">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="zh_CN">
+  <meta property="og:title" content="DeskMesh — Cross-platform desktop testing for AI agents">
+  <meta property="og:description" content="Connect your AI agent to macOS, Windows and Linux computers with one MCP server. Transfer builds, run tests and inspect real desktops on your local network.">
+  <meta property="og:url" content="https://deskmesh.zhuwenq.cc/">
+  <meta property="og:image" content="https://deskmesh.zhuwenq.cc/media/preview.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="DeskMesh network map showing latency, CPU, memory and connection traffic for four sample computers">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="DeskMesh — Cross-platform desktop testing for AI agents">
+  <meta name="twitter:description" content="Connect your AI agent to macOS, Windows and Linux computers with one MCP server. Transfer builds, run tests and inspect real desktops on your local network.">
+  <meta name="twitter:image" content="https://deskmesh.zhuwenq.cc/media/preview.jpg">
+  <link rel="stylesheet" href="./style.css">
+  <noscript><style>[data-copy], .preset { display: none }</style></noscript>
+  <script src="./site.js" defer></script>
+  <script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://deskmesh.zhuwenq.cc/#site",
+      "name": "DeskMesh",
+      "url": "https://deskmesh.zhuwenq.cc/",
+      "inLanguage": [
+        "en",
+        "zh-Hans"
+      ]
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://deskmesh.zhuwenq.cc/#software",
+      "name": "DeskMesh",
+      "url": "https://deskmesh.zhuwenq.cc/",
+      "description": "Connect your AI agent to macOS, Windows and Linux computers with one MCP server. Transfer builds, run tests and inspect real desktops on your local network.",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "macOS 13+ (Apple Silicon), Windows x64, Linux x86-64",
+      "image": "https://deskmesh.zhuwenq.cc/media/preview.jpg",
+      "screenshot": "https://deskmesh.zhuwenq.cc/media/topology.webp",
+      "downloadUrl": "https://github.com/Leonezz/deskmesh/releases/latest",
+      "sameAs": "https://github.com/Leonezz/deskmesh",
+      "license": "https://github.com/Leonezz/deskmesh/blob/main/LICENSE",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      }
+    },
+    {
+      "@type": "VideoObject",
+      "@id": "https://deskmesh.zhuwenq.cc/#demo",
+      "name": "Connect test machines with DeskMesh",
+      "description": "A guided tour of pairing a test machine, connecting a coding agent and monitoring a local test network using sample devices.",
+      "thumbnailUrl": [
+        "https://deskmesh.zhuwenq.cc/media/preview.jpg"
+      ],
+      "contentUrl": "https://deskmesh.zhuwenq.cc/media/deskmesh.mp4",
+      "uploadDate": "2026-12-23T19:21:23Z",
+      "duration": "PT36S",
+      "caption": [
+        { "@type": "MediaObject", "inLanguage": "en", "encodingFormat": "text/vtt", "contentUrl": "https://deskmesh.zhuwenq.cc/media/en.vtt" },
+        { "@type": "MediaObject", "inLanguage": "zh-Hans", "encodingFormat": "text/vtt", "contentUrl": "https://deskmesh.zhuwenq.cc/media/zh.vtt" }
+      ],
+      "inLanguage": "en"
+    }
+  ]
+}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="wrap mast">
+  <a class="wordmark" href="./"><img width="37" height="37" src="./media/deskmesh.png" alt="">DeskMesh</a>
+  <nav aria-label="Main navigation">
+    <a href="#product">Product</a>
+    <a href="#start">Quick start</a>
+    <a href="#agent">For agents</a>
+    <a href="#faq">FAQ</a>
+  </nav>
+  <div class="links">
+    <a href="./zh/" class="language" lang="zh-Hans" hreflang="zh-Hans"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h12M8 2v3m4 0c-1.6 5.8-4.7 9.4-9.4 12M5 9c1.5 2.6 3.6 4.7 6.2 6M12 21l5-12 5 12m-8-4h6"/></svg>中文</a>
+    <a href="https://github.com/Leonezz/deskmesh" class="github"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M12 1a11.2 11.2 0 0 0-3.54 21.83c.56.1.76-.24.76-.54v-2.14c-3.12.68-3.78-1.33-3.78-1.33-.5-1.3-1.24-1.64-1.24-1.64-1.02-.7.08-.69.08-.69 1.13.08 1.72 1.16 1.72 1.16 1 1.71 2.62 1.22 3.26.93.1-.72.39-1.22.71-1.5-2.49-.28-5.11-1.25-5.11-5.56 0-1.23.44-2.23 1.16-3.02-.11-.28-.5-1.42.11-2.97 0 0 .94-.3 3.08 1.15a10.72 10.72 0 0 1 5.62 0c2.13-1.45 3.07-1.15 3.07-1.15.62 1.55.23 2.69.12 2.97.72.79 1.15 1.79 1.15 3.02 0 4.32-2.62 5.27-5.12 5.55.4.35.76 1.04.76 2.1v3.12c0 .3.2.65.77.54A11.2 11.2 0 0 0 12 1Z"/></svg>GitHub<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+  </div>
+</header>
+<main id="main">
+  <section class="hero wrap">
+    <div class="pitch">
+      <div class="eyebrow"><i></i>Desktop testing over MCP</div>
+      <h1>One agent.<br><span>Every test machine.</span></h1>
+      <p>Connect your coding agent to macOS, Windows and Linux computers on your LAN. Send a build, run it and inspect the real UI through one MCP server.</p>
+      <div class="actions">
+        <a class="action primary" href="#start"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>Get DeskMesh</a>
+        <button type="button" class="action copy" data-copy="setup-text"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12.5" height="13" rx="2.5"/><path d="M15.5 5V4.5A1.5 1.5 0 0 0 14 3H5a2 2 0 0 0-2 2v9c0 .9.7 1.6 1.6 1.6H5"/></svg><span>Copy agent setup</span></button>
+      </div>
+      <div class="meta"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M12 1a11.2 11.2 0 0 0-3.54 21.83c.56.1.76-.24.76-.54v-2.14c-3.12.68-3.78-1.33-3.78-1.33-.5-1.3-1.24-1.64-1.24-1.64-1.02-.7.08-.69.08-.69 1.13.08 1.72 1.16 1.72 1.16 1 1.71 2.62 1.22 3.26.93.1-.72.39-1.22.71-1.5-2.49-.28-5.11-1.25-5.11-5.56 0-1.23.44-2.23 1.16-3.02-.11-.28-.5-1.42.11-2.97 0 0 .94-.3 3.08 1.15a10.72 10.72 0 0 1 5.62 0c2.13-1.45 3.07-1.15 3.07-1.15.62 1.55.23 2.69.12 2.97.72.79 1.15 1.79 1.15 3.02 0 4.32-2.62 5.27-5.12 5.55.4.35.76 1.04.76 2.1v3.12c0 .3.2.65.77.54A11.2 11.2 0 0 0 12 1Z"/></svg>Open source<b>·</b>MIT<b>·</b><a href="#agent">Read the setup prompt<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a></div>
+    </div>
+    <div class="mesh">
+      <img src="./media/mesh.svg" width="600" height="300" alt="A Mac controller connected to a Windows workstation and a Linux test node over a local network" fetchpriority="high">
+      <span class="host-name mac" aria-hidden="true"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M17.1 1.4c.15 1.36-.45 2.73-1.2 3.65-.9 1-2.25 1.74-3.54 1.63-.13-1.3.49-2.62 1.26-3.5.87-.96 2.34-1.69 3.48-1.78zm3.94 15.29c-.35 1.23-.97 2.43-1.83 3.65-.91 1.3-1.8 2.45-3.25 2.5-1.37.02-1.85-.81-3.5-.81-1.61 0-2.13.78-3.45.85-1.37.05-2.42-1.29-3.32-2.6C3.9 17.75 2.51 13 4.3 9.95 5.16 8.37 6.86 7.3 8.7 7.27c1.38-.03 2.66.91 3.48.91.83 0 2.42-1.12 4.11-.98 1 .03 2.91.4 4.13 2.2-3.52 2.07-3.01 6.22.62 7.29Z"/></svg>macOS</span>
+      <span class="host-name win" aria-hidden="true"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M2 4.8 10 3.7v7.6H2zm9.1-1.3L22 2v9.3H11.1zM2 12.5h8v7.7L2 19.1zm9.1 0H22V22l-10.9-1.6z"/></svg>Windows</span>
+      <span class="host-name linux" aria-hidden="true"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 6 6-6 6m9 0h7"/></svg>Linux</span>
+    </div>
+  </section>
+
+  <section class="showcase wrap" id="product" aria-label="Explore DeskMesh">
+    <div class="gallery-bar">
+      <div class="views" aria-label="App screens" role="group">
+        <a href="./media/topology.webp" data-view="topology" data-alt="DeskMesh network map showing latency, CPU, memory and connection traffic for four sample computers" data-caption="See latency, CPU, memory and transfer rates for each paired machine." aria-current="true"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="6" rx="1.4"/><rect x="2" y="16" width="6" height="6" rx="1.4"/><rect x="16" y="16" width="6" height="6" rx="1.4"/><path d="M12 8v4m-7 4v-4h14v4"/></svg>Topology</a>
+        <a href="./media/devices.webp" data-view="devices" data-alt="A paired Windows computer responding to a status check in DeskMesh" data-caption="Check a device’s live status and permissions before handing it a build."><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.5" width="20" height="14" rx="2.5"/><path d="M12 18v3m-4 0h8"/></svg>Devices</a>
+        <a href="./media/mcp.webp" data-view="mcp" data-alt="DeskMesh client configuration and the ten available MCP tools" data-caption="Copy one configuration for every paired device and inspect all ten tools."><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9v4a6 6 0 0 0 12 0V9zm3 0V4m6 5V4m-3 15v3"/></svg>MCP setup</a>
+        <a href="./media/activity.webp" data-view="activity" data-alt="Recent requests to paired test machines in the DeskMesh activity log" data-caption="Review which machine received a request and whether it succeeded."><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5m4 0v5l3 1.5"/></svg>Activity</a>
+      </div>
+      <a id="demo" href="./media/deskmesh.mp4" data-play class="watch"><span><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M7.4 3.9C6.35 3.23 5 3.98 5 5.25v13.5c0 1.27 1.35 2.02 2.4 1.35l11.06-6.75a1.57 1.57 0 0 0 0-2.7Z"/></svg></span>Watch demo<small>0:36</small></a>
+    </div>
+    <figure>
+      <div class="scene">
+        <a class="screen" href="./media/topology.webp" target="_blank" rel="noopener" aria-label="Open full-size screenshot in a new tab">
+          <img class="app-shot" src="./media/topology.webp" width="2400" height="1600" alt="DeskMesh network map showing latency, CPU, memory and connection traffic for four sample computers" fetchpriority="high">
+          <span class="enlarge"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9V5a2 2 0 0 1 2-2h4m6 0h4a2 2 0 0 1 2 2v4M3 15v4a2 2 0 0 0 2 2h4m6 0h4a2 2 0 0 0 2-2v-4"/></svg></span>
+        </a>
+      </div>
+      <figcaption><span id="feature-note" aria-live="polite">See latency, CPU, memory and transfer rates for each paired machine.</span><span>Sample devices · Native desktop app</span></figcaption>
+    </figure>
+  </section>
+
+  <section class="wrap setup" id="start">
+    <div class="section-title">
+      <div class="eyebrow"><i></i>Quick start</div>
+      <h2>Pair two computers.<br>Run your first check.</h2>
+      <p>Pick a workstation for your agent and a second computer for testing. Install DeskMesh on both.</p>
+      <div class="platforms" id="downloads">
+        <a href="https://github.com/Leonezz/deskmesh/releases/latest" data-os="mac" aria-label="Get DeskMesh for macOS · Apple Silicon · DMG"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M17.1 1.4c.15 1.36-.45 2.73-1.2 3.65-.9 1-2.25 1.74-3.54 1.63-.13-1.3.49-2.62 1.26-3.5.87-.96 2.34-1.69 3.48-1.78zm3.94 15.29c-.35 1.23-.97 2.43-1.83 3.65-.91 1.3-1.8 2.45-3.25 2.5-1.37.02-1.85-.81-3.5-.81-1.61 0-2.13.78-3.45.85-1.37.05-2.42-1.29-3.32-2.6C3.9 17.75 2.51 13 4.3 9.95 5.16 8.37 6.86 7.3 8.7 7.27c1.38-.03 2.66.91 3.48.91.83 0 2.42-1.12 4.11-.98 1 .03 2.91.4 4.13 2.2-3.52 2.07-3.01 6.22.62 7.29Z"/></svg><span>macOS</span><small>Apple Silicon · DMG</small><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></a>
+        <a href="https://github.com/Leonezz/deskmesh/releases/latest" data-os="windows" aria-label="Get DeskMesh for Windows · x64 · MSI"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" stroke="none" d="M2 4.8 10 3.7v7.6H2zm9.1-1.3L22 2v9.3H11.1zM2 12.5h8v7.7L2 19.1zm9.1 0H22V22l-10.9-1.6z"/></svg><span>Windows</span><small>x64 · MSI</small><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></a>
+        <a href="https://github.com/Leonezz/deskmesh/releases/latest" data-os="server" aria-label="Get DeskMesh for Linux · x86-64 · DEB"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h1m-1 10h1"/></svg><span>Linux</span><small>x86-64 · DEB</small><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></a>
+      </div>
+      <a class="versions" href="https://github.com/Leonezz/deskmesh/releases/latest">Release notes and checksums<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+    </div>
+    <ol class="steps">
+      <li><h3>Start a node on the test machine</h3>
+        <p>Open <strong>Local node</strong>, select <strong>Read only</strong>, then choose <strong>Start node</strong>. Keep the six-digit code on this screen. Even in Read only mode, paired controllers can retrieve files and observe the screen.</p>
+      </li>
+      <li><h3>Pair from your workstation</h3>
+        <p>In <strong>Devices → Add device</strong>, select the nearby computer. Compare its fingerprint with the node, enter the code yourself and click <strong>Pair device</strong>. Choose <strong>Check status</strong> to confirm it responds.</p>
+      </li>
+      <li><h3>Connect your coding agent</h3>
+        <p>Keep the controller open. In <strong>MCP setup</strong>, copy the generated configuration into your MCP client, preserving the servers you already use. Reload the client and ask it to call <code>list_nodes</code>.</p>
+        <a class="more" href="#agent">Copy the instructions or JSON<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+      </li>
+    </ol>
+  </section>
+
+  <section id="agent" class="agent-band">
+    <div class="wrap agent">
+      <div class="section-title">
+        <div class="eyebrow"><i></i>For coding agents</div>
+        <h2>Let your agent<br>handle setup.</h2>
+        <p>Paste the setup request into your coding assistant. You approve the install and enter the pairing code. The first check only lists paired devices.</p>
+        <a href="https://github.com/Leonezz/deskmesh/blob/main/crates/mcp-server/src/lib.rs" class="tool-source">Explore the ten MCP tools<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+      </div>
+      <div class="prompt-box">
+        <div class="prompt-nav" role="group" aria-label="Choose what to copy">
+          <a href="#setup" data-panel="setup" aria-current="true">Agent setup</a>
+          <a href="#check" data-panel="check">First check</a>
+          <a href="#test" data-panel="test">Test a build</a>
+          <a href="#json" data-panel="json">MCP JSON</a>
+        </div>
+        <section class="snippet" id="setup" aria-label="Setup request">
+          <p class="prompt" id="setup-text">Help me set up this computer as a DeskMesh controller. Check for the desktop app and CLI first. If either is missing, show me the matching installer from https://github.com/Leonezz/deskmesh/releases/latest and wait for my approval to install it. Keep the controller running. Add the absolute path of the deskmesh CLI with arguments ["mcp", "--transport", "stdio"] to this client's MCP configuration, preserving all other servers. Let me start a Read only node on the test computer and enter the pairing code myself. Never ask for the code. After the client reloads, call only DeskMesh's list_nodes once. Report the registered device names and IDs or explain what blocked setup. Do not run remote commands, transfer files or capture screens.</p>
+          <button type="button" class="action primary" data-copy="setup-text"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12.5" height="13" rx="2.5"/><path d="M15.5 5V4.5A1.5 1.5 0 0 0 14 3H5a2 2 0 0 0-2 2v9c0 .9.7 1.6 1.6 1.6H5"/></svg><span>Copy setup prompt</span></button>
+        </section>
+        <section class="snippet" id="check" aria-label="First check">
+          <p class="prompt" id="check-text">Call only DeskMesh's list_nodes once. Show the name, ID and operating system of each paired computer. If the list is empty, ask me to pair a device. If the tool or controller is unavailable, explain what is missing. Do not run remote commands, transfer files or capture screens.</p>
+          <p class="caution">This reads the controller’s registry. For live reachability, use Check status or Topology.</p>
+          <button type="button" class="action primary" data-copy="check-text"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12.5" height="13" rx="2.5"/><path d="M15.5 5V4.5A1.5 1.5 0 0 0 14 3H5a2 2 0 0 0-2 2v9c0 .9.7 1.6 1.6 1.6H5"/></svg><span>Copy first check</span></button>
+        </section>
+        <section class="snippet" id="test" aria-label="Test a Windows build">
+          <p class="prompt" id="test-text">Help me check a standalone Windows app on a paired test PC. Call only DeskMesh’s list_nodes first. Ask me to confirm the node ID, local .exe, a new destination path and the window I expect. Show me the plan and wait for approval to upload, launch and take one screenshot. After approval, use push_file with overwrite=false, process_start and screen_observe in image mode. Report what you can verify and the process ID. Stop on any error or permission prompt. Do not click, change permissions or retry on another device.</p>
+          <p class="caution">Use a trusted app in an isolated test account with Test mode enabled on the node. A screenshot can include other windows and may be sent to your model provider.</p>
+          <button type="button" class="action primary" data-copy="test-text"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12.5" height="13" rx="2.5"/><path d="M15.5 5V4.5A1.5 1.5 0 0 0 14 3H5a2 2 0 0 0-2 2v9c0 .9.7 1.6 1.6 1.6H5"/></svg><span>Copy test prompt</span></button>
+        </section>
+        <section class="snippet" id="json" aria-label="MCP JSON">
+          <div class="preset"><label for="cli">CLI location</label>
+            <select id="cli"><option value="path">PATH</option><option value="mac">macOS · DMG</option><option value="win">Windows · MSI</option><option value="linux">Linux · DEB</option></select>
+          </div>
+          <pre><code id="json-text">{
+  "mcpServers": {
+    "deskmesh": {
+      "command": "deskmesh",
+      "args": [
+        "mcp",
+        "--transport",
+        "stdio"
+      ]
+    }
+  }
+}</code></pre>
+          <p class="caution">For clients using mcpServers. Check the path against MCP setup on your computer. Merge the deskmesh entry with your existing servers.</p>
+          <button type="button" class="action primary" data-copy="json-text"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12.5" height="13" rx="2.5"/><path d="M15.5 5V4.5A1.5 1.5 0 0 0 14 3H5a2 2 0 0 0-2 2v9c0 .9.7 1.6 1.6 1.6H5"/></svg><span>Copy JSON</span></button>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq" class="wrap faq">
+    <div class="section-title">
+      <div class="eyebrow"><i></i>FAQ</div>
+      <h2>Good to know.</h2>
+      <a href="https://github.com/Leonezz/deskmesh#quick-start" class="more">Read the full guide<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+    </div>
+    <div class="answers">
+      <details>
+        <summary>What does DeskMesh connect?</summary>
+        <p>Your MCP client runs on the controller. Each test computer runs a DeskMesh node. One MCP server on the controller exposes ten tools for all paired computers, covering file transfer, commands, process management, screen observation, UI actions and configured VM snapshots.</p>
+      </details>
+      <details>
+        <summary>What can my agent see in Read only mode?</summary>
+        <p>Read only still permits screenshots, UI inspection and file retrieval. Test mode also permits uploads, commands and UI input with some command filtering. Full control removes that filtering. You set the level on the node itself. Use a dedicated test account or VM for changes.</p>
+      </details>
+      <details>
+        <summary>Does everything stay on my network?</summary>
+        <p>Files move directly between the controller and the node over QUIC with mutual TLS and SHA-256 checks. A file transfer does not feed the file contents through the model. Screenshots, command output and other tool results can reach the model provider you use. Only pair trusted computers.</p>
+      </details>
+      <details>
+        <summary>What if my computer doesn’t appear?</summary>
+        <p>Keep the node running on the same network. Open Show IPs on the node, then enter its LAN address and port in Devices on the controller. The default is UDP 48120. For multiple command-line nodes, use a distinct name for each one.</p>
+      </details>
+      <details>
+        <summary>What does Topology measure?</summary>
+        <p>Topology shows the controller’s connection to each node. Traffic totals include DeskMesh protocol and sampling traffic on the current connection. CPU and memory describe the host. Sampling runs every five seconds by default while this page is open. Leaving clears its chart history. Update both ends if readings are missing.</p>
+      </details>
+    </div>
+  </section>
+  <dialog id="tour" aria-labelledby="tour-heading">
+    <div class="tour-title"><h2 id="tour-heading">DeskMesh walkthrough</h2>
+      <button type="button" id="close-tour" aria-label="Close video" autofocus><svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </div>
+    <video controls playsinline muted preload="none" width="1600" height="900" poster="./media/preview.jpg" aria-label="DeskMesh demo on sample machines">
+      <source src="./media/deskmesh.mp4" type="video/mp4">
+      <track kind="captions" src="./media/en.vtt" srclang="en" label="English" default>
+      <track kind="captions" src="./media/zh.vtt" srclang="zh" label="中文">
+      <a href="./media/deskmesh.mp4">Open the MP4</a>
+    </video>
+    <div class="tour-footer"><span>Native desktop app · Sample devices</span><a href="./media/deskmesh.mp4" download>Download MP4<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></a></div>
+  </dialog>
+</main>
+<footer>
+  <div class="wrap footer">
+    <a class="wordmark" href="./"><img width="31" height="31" src="./media/deskmesh.png" alt="">DeskMesh</a>
+    <a href="https://github.com/Leonezz/deskmesh/blob/main/LICENSE">MIT license</a>
+    <a href="https://github.com/Leonezz/deskmesh/releases">Releases</a>
+    <a href="https://github.com/Leonezz/deskmesh/issues">Issues</a>
+    <a href="https://github.com/Leonezz/deskmesh">GitHub<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+  </div>
+</footer>
+<p id="feedback" role="status" aria-live="polite" aria-atomic="true"></p>
+</body>
+</html>
