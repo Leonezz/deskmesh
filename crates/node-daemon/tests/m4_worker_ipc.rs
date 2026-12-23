@@ -33,9 +33,14 @@ impl GuiEngine for WorkerMockGui {
 
 #[tokio::test]
 async fn delegated_gui_roundtrips_async_inside_tokio_runtime() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let sock = dir.path().join("worker.sock");
+    #[cfg(unix)]
+    let _dir = tempfile::tempdir().expect("tempdir");
+    #[cfg(unix)]
+    let sock = _dir.path().join("worker.sock");
+    #[cfg(unix)]
     let sock_str = sock.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    let sock_str = format!(r"\\.\pipe\deskmesh-test-worker-{}", std::process::id());
 
     let mock = Arc::new(WorkerMockGui {
         actions: AtomicUsize::new(0),
@@ -48,12 +53,15 @@ async fn delegated_gui_roundtrips_async_inside_tokio_runtime() {
         let _ = run_desktop_worker(&worker_sock, worker_cancel, worker_mock).await;
     });
 
+    #[cfg(unix)]
     for _ in 0..30 {
         if sock.exists() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+    #[cfg(windows)]
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     // Must run directly on the Tokio runtime thread without spawn_blocking or nested runtime panic.
     let delegated = DelegatedGuiEngine::new(&sock_str);

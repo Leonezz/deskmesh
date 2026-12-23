@@ -585,14 +585,24 @@ mod tests {
 
     #[test]
     fn parse_portal_screenshot_uri_decodes_file_uris() {
-        assert_eq!(
-            parse_portal_screenshot_uri("file:///home/zhuwenq/Pictures/Shot%2001.png\n"),
-            Some("/home/zhuwenq/Pictures/Shot 01.png".to_string())
-        );
-        assert_eq!(
-            parse_portal_screenshot_uri("file://localhost/tmp/test.png"),
-            Some("/tmp/test.png".to_string())
-        );
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                parse_portal_screenshot_uri("file:///home/zhuwenq/Pictures/Shot%2001.png\n"),
+                Some("/home/zhuwenq/Pictures/Shot 01.png".to_string())
+            );
+            assert_eq!(
+                parse_portal_screenshot_uri("file://localhost/tmp/test.png"),
+                Some("/tmp/test.png".to_string())
+            );
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                parse_portal_screenshot_uri("file:///C:/Users/test/Shot%2001.png\n"),
+                Some(r"C:\Users\test\Shot 01.png".to_string())
+            );
+        }
         assert_eq!(
             parse_portal_screenshot_uri("https://example.com/a.png"),
             None

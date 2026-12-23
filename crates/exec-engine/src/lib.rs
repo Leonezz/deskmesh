@@ -266,11 +266,16 @@ fn run_pty_blocking(req: &ExecRequest, max_output_bytes: usize) -> Result<ExecOu
         .map_err(|err| ExecError::Failed(format!("pty writer: {err}")))?;
     drop(writer);
 
-    let mut buf = Vec::new();
-    let _ = reader.read_to_end(&mut buf);
+    let reader_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = reader.read_to_end(&mut buf);
+        buf
+    });
     let status = child
         .wait()
         .map_err(|err| ExecError::Failed(format!("pty wait: {err}")))?;
+    drop(pair.master);
+    let buf = reader_handle.join().unwrap_or_default();
 
     let raw = String::from_utf8_lossy(&buf).into_owned();
     let (stdout, truncated) = truncate_head_tail(raw, max_output_bytes);

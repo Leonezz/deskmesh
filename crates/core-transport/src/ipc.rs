@@ -2,6 +2,7 @@ use crate::{TransportError, read_frame, write_frame};
 use deskmesh_protocol::DeskMeshPaths;
 use serde::{Serialize, de::DeserializeOwned};
 use std::future::Future;
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
