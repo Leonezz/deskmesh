@@ -6,10 +6,29 @@
 
 ## 1. 跨平台 Release 打包
 
-推送形如 `v0.1.0` 的 Git Tag 后，`.github/workflows/release.yml` 会自动构建并发布三平台压缩包（含 `deskmesh` CLI 与 `deskmesh-desktop` GPUI 客户端）：
-- `deskmesh-<tag>-aarch64-apple-darwin.tar.gz`
-- `deskmesh-<tag>-x86_64-unknown-linux-gnu.tar.gz`
-- `deskmesh-<tag>-x86_64-pc-windows-msvc.zip`
+推送形如 `v0.1.1` 的 Git Tag 后，`.github/workflows/release.yml` 会自动构建并发布原生安装包、OTA 压缩包、一键安装脚本与 `SHA256SUMS.txt`：
+- **macOS (`aarch64-apple-darwin`)**：`DeskMesh-<tag>-aarch64-apple-darwin.dmg`（内含 `DeskMesh.app` 与内置 `deskmesh` CLI，配置 Secrets 后自动 Developer ID 签名 + Apple 公证 + Staple）、`deskmesh-<tag>-aarch64-apple-darwin.tar.gz`
+- **Linux (`x86_64-unknown-linux-gnu`)**：`deskmesh_<version>_amd64.deb`（含 `/usr/bin/*`、`.desktop` 菜单项、图标及 `systemd --user` 服务模板）、`deskmesh-<tag>-x86_64-unknown-linux-gnu.tar.gz`
+- **Windows (`x86_64-pc-windows-msvc`)**：`DeskMesh-<tag>-x86_64-pc-windows-msvc.msi`（WiX 安装包，写入系统 `PATH` 并创建开始菜单快捷方式）、`deskmesh-<tag>-x86_64-pc-windows-msvc.zip`
+- **一键脚本与校验**：`install.sh`、`install.ps1`、`SHA256SUMS.txt`
+
+### 一键安装
+```bash
+# macOS / Linux
+curl -fsSL https://github.com/Leonezz/deskmesh/releases/latest/download/install.sh | sh
+```
+```powershell
+# Windows (PowerShell)
+irm https://github.com/Leonezz/deskmesh/releases/latest/download/install.ps1 | iex
+```
+
+### GitHub Actions macOS 签名与公证 Secrets
+在仓库 Secrets 中配置以下 5 项后，CI 会自动完成 Developer ID 签名、Apple 公证与 Staple：
+- `APPLE_CERTIFICATE_P12_BASE64`
+- `APPLE_CERTIFICATE_PASSWORD`
+- `APPLE_API_KEY_ID`
+- `APPLE_API_ISSUER_ID`
+- `APPLE_API_KEY_P8_BASE64`
 
 ---
 

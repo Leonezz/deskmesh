@@ -73,6 +73,22 @@ deskmesh/
 
 ## Quickstart
 
+### 0. Install Prebuilt Releases (macOS / Linux / Windows)
+Download native installers directly from [GitHub Releases](https://github.com/Leonezz/deskmesh/releases/latest):
+- **macOS (Apple Silicon)**: `DeskMesh-vX.Y.Z-aarch64-apple-darwin.dmg` (Developer ID signed & notarized)
+- **Ubuntu / Debian (x86_64)**: `sudo apt install ./deskmesh_X.Y.Z_amd64.deb`
+- **Windows (x86_64)**: `DeskMesh-vX.Y.Z-x86_64-pc-windows-msvc.msi`
+
+Or use the one-line installer (CLI + Desktop):
+```bash
+# macOS / Linux
+curl -fsSL https://github.com/Leonezz/deskmesh/releases/latest/download/install.sh | sh
+```
+```powershell
+# Windows (PowerShell)
+irm https://github.com/Leonezz/deskmesh/releases/latest/download/install.ps1 | iex
+```
+
 ### 1. Run a Node on your target Windows / Linux machine
 ```bash
 cargo run -p deskmesh -- node --name win-test --permission test-mode

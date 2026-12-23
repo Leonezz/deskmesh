@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DeskMesh
+Comment=LAN-native cross-platform desktop mesh & unified MCP control plane for AI agents
+Exec=/usr/bin/deskmesh-desktop
+Icon=deskmesh
+Terminal=false
+Categories=Development;Utility;Network;
+StartupNotify=true
