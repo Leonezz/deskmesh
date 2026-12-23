@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Leonezz/deskmesh"
@@ -32,6 +32,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 tokio-util = "0.7"
 parking_lot = "0.12"
 subtle = "2"
+sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }
 time = { version = "0.3", features = ["formatting"] }
 directories = "6"
 url = "2"

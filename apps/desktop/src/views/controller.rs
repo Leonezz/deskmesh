@@ -10,7 +10,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use std::sync::{Arc, OnceLock};
 
-fn illustrated_panel(content: Div, art_width: f32, cx: &App) -> Div {
+pub(super) fn illustrated_panel(content: Div, art_width: f32, cx: &App) -> Div {
     // A background window may not get another frame after its initial paint.
     // Prepare this small, shared illustration once, before the first layout.
     static MESH: OnceLock<Option<Arc<RenderImage>>> = OnceLock::new();
@@ -116,7 +116,7 @@ fn onboarding(width: f32, controller: &ControllerSnapshot, lang: Language, cx: &
     illustrated_panel(content, artwork, cx).min_h(px(214.))
 }
 
-fn device_icon(os: OsKind, cx: &App) -> Div {
+pub(super) fn device_icon(os: OsKind, cx: &App) -> Div {
     let t = cx.theme();
     let (glyph, color) = match os {
         OsKind::Windows => (IconName::AppWindow, t.link),

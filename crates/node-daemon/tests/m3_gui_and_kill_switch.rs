@@ -5,8 +5,8 @@ use deskmesh_gui::{
 };
 use deskmesh_node::{NodeConfig, NodeService};
 use deskmesh_protocol::{
-    ControlRequest, ControlResponse, IpcRequest, IpcResponse, NodeId, ObserveMode as Mode,
-    PermissionLevel,
+    ControlRequest, ControlResponse, IpcRequest, IpcResponse, NodeId, NodeStatus,
+    ObserveMode as Mode, PermissionLevel,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -47,6 +47,15 @@ impl GuiEngine for FakeGui {
         self.clicks.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
+}
+
+async fn node_info(controller: &ControllerService, include_metrics: bool) -> IpcResponse {
+    controller
+        .handle_ipc(IpcRequest::ForwardControl {
+            node: "node-gui".to_string(),
+            request: ControlRequest::GetNodeInfo { include_metrics },
+        })
+        .await
 }
 
 #[tokio::test]
@@ -157,6 +166,51 @@ async fn quic_gui_observe_action_permission_and_kill_switch_suspension() {
     }
     assert_eq!(fake_gui.clicks.load(Ordering::SeqCst), 1);
 
+    // Read-only controllers may request aggregate measurements. Ordinary
+    // inspections do not initialize the sampler or carry QUIC counters.
+    assert!(matches!(
+        node_info(&controller, false).await,
+        IpcResponse::Control {
+            response: ControlResponse::NodeInfo {
+                load: None,
+                link: None,
+                ..
+            }
+        }
+    ));
+    let IpcResponse::Control {
+        response:
+            ControlResponse::NodeInfo {
+                info,
+                load: Some(load),
+                link: Some(first),
+            },
+    } = node_info(&controller, true).await
+    else {
+        panic!("expected initial measurements")
+    };
+    assert_eq!(info.permission, PermissionLevel::ReadOnly);
+    assert_eq!(load.cpu_tenths_percent, None);
+    assert!(load.total_memory_bytes > 0);
+    assert!(first.tx_bytes > 0 && first.rx_bytes > 0);
+    tokio::time::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL + std::time::Duration::from_millis(50))
+        .await;
+    let IpcResponse::Control {
+        response:
+            ControlResponse::NodeInfo {
+                load: Some(load),
+                link: Some(next),
+                ..
+            },
+    } = node_info(&controller, true).await
+    else {
+        panic!("expected updated measurements")
+    };
+    assert!(load.cpu_tenths_percent.is_some_and(|usage| usage <= 1000));
+    assert_eq!(first.session_id, next.session_id);
+    assert!(next.elapsed_ms > first.elapsed_ms);
+    assert!(next.tx_bytes > first.tx_bytes && next.rx_bytes > first.rx_bytes);
+
     // 4. Kill switch immediately suspends GUI actions.
     node.set_permission(PermissionLevel::TestMode);
     node.kill_switch().trigger();
@@ -179,6 +233,17 @@ async fn quic_gui_observe_action_permission_and_kill_switch_suspension() {
         other => panic!("expected kill switch suspension error, got: {other:?}"),
     }
     assert_eq!(fake_gui.clicks.load(Ordering::SeqCst), 1);
+
+    assert!(
+        matches!(node_info(&controller, true).await, IpcResponse::Control {
+        response: ControlResponse::NodeInfo { info, load: None, .. }
+    } if info.status == NodeStatus::Paused)
+    );
+    controller
+        .handle_ipc(IpcRequest::SetEmergencyStop { active: true })
+        .await;
+    assert!(matches!(node_info(&controller, true).await,
+        IpcResponse::Error { code, .. } if code == "emergency_stop"));
 
     node.shutdown();
     cancel.cancel();

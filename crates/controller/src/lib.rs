@@ -201,7 +201,7 @@ impl AuditContext {
                     base_detail: format!("{provider}:{target}@{snapshot}"),
                 }),
                 ControlRequest::Ping
-                | ControlRequest::GetNodeInfo
+                | ControlRequest::GetNodeInfo { .. }
                 | ControlRequest::TriggerKillSwitch
                 | ControlRequest::ResetKillSwitch
                 | ControlRequest::ProcessPoll { .. } => None,
@@ -543,6 +543,30 @@ impl ControllerService {
                 IpcResponse::Ack
             }
             IpcRequest::ForwardControl { node, request } => {
+                if matches!(
+                    request,
+                    ControlRequest::GetNodeInfo {
+                        include_metrics: true
+                    }
+                ) {
+                    if self.registry.read().await.is_emergency_stopped() {
+                        return IpcResponse::Error {
+                            code: "emergency_stop".into(),
+                            message: "Monitoring is suspended during emergency stop".into(),
+                        };
+                    }
+                    // A desktop client can leave the page while the IPC handler is
+                    // still connecting. Bound retries here as well as in the client.
+                    return tokio::time::timeout(
+                        Duration::from_secs(4),
+                        self.forward_control(&node, request),
+                    )
+                    .await
+                    .unwrap_or_else(|_| IpcResponse::Error {
+                        code: "monitor_timeout".into(),
+                        message: "Node did not respond in time".into(),
+                    });
+                }
                 self.forward_control(&node, request).await
             }
             IpcRequest::PushFile {

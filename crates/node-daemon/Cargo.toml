@@ -15,6 +15,7 @@ deskmesh-protocol.workspace = true
 deskmesh-transport.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
+sysinfo.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

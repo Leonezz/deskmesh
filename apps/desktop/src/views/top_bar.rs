@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::{AppMode, DeskMeshApp};
 use crate::backend::EmergencyAction;
+use crate::preferences::{Appearance, Preferences};
 use deskmesh_protocol::{Arch, OsKind};
 use gpui_kit::component::{Disableable as _, scroll::ScrollableElement as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -17,6 +18,8 @@ impl AppMode {
     fn label(self, lang: Language) -> &'static str {
         match self {
             Self::Controller => lang.t("设备网络", "Devices"),
+            Self::Topology => lang.t("网络拓扑", "Topology"),
+            Self::Settings => lang.t("设置", "Settings"),
             Self::Agent => lang.t("MCP 接入", "MCP setup"),
             Self::Activity => lang.t("活动记录", "Activity"),
             Self::Node => lang.t("本机节点", "Local node"),
@@ -26,6 +29,8 @@ impl AppMode {
     fn icon(self) -> IconName {
         match self {
             Self::Controller => IconName::Network,
+            Self::Topology => IconName::Waypoints,
+            Self::Settings => IconName::Settings,
             Self::Agent => IconName::Plug,
             Self::Activity => IconName::Clock3,
             Self::Node => IconName::Monitor,
@@ -95,7 +100,7 @@ impl DeskMeshApp {
             }))
     }
 
-    fn sidebar(&self, width: f32, compact: bool, cx: &Context<Self>) -> Div {
+    fn sidebar(&self, width: f32, compact: bool, short: bool, cx: &Context<Self>) -> Div {
         let lang = self.lang;
         let t = cx.theme();
         let dark = t.is_dark();
@@ -107,9 +112,9 @@ impl DeskMeshApp {
                 .font_weight(FontWeight::MEDIUM)
         };
         let theme = if dark {
-            ThemeMode::Light
+            Appearance::Light
         } else {
-            ThemeMode::Dark
+            Appearance::Dark
         };
         let language = lang.t("English", "简体中文");
         let lang_button = Button::new("language")
@@ -118,14 +123,19 @@ impl DeskMeshApp {
             .accessibility_label(language)
             .when(compact, |button| button.tooltip(language))
             .when(!compact, |button| button.label(language))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.lang = match this.lang {
+            .on_click(cx.listener(|this, _, window, cx| {
+                let language = match this.lang {
                     Language::Chinese => Language::English,
                     Language::English => Language::Chinese,
                 };
-                gpui_kit::component::set_locale(this.lang.t("zh-CN", "en"));
-                this.pair_error = None;
-                cx.notify();
+                this.set_preferences(
+                    Preferences {
+                        language: Some(language),
+                        ..this.preferences
+                    },
+                    window,
+                    cx,
+                );
             }));
         let theme_button = icon_button(
             "theme-toggle",
@@ -136,7 +146,16 @@ impl DeskMeshApp {
                 lang.t("切换到深色", "Use dark theme")
             },
         )
-        .on_click(cx.listener(move |_, _, _, cx| apply_theme(theme, cx)));
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.set_preferences(
+                Preferences {
+                    appearance: theme,
+                    ..this.preferences
+                },
+                window,
+                cx,
+            );
+        }));
 
         v_flex()
             .h_full()
@@ -152,7 +171,7 @@ impl DeskMeshApp {
                 h_flex()
                     .gap(px(8.))
                     .items_center()
-                    .mb(px(32.))
+                    .mb(px(if short { 14. } else { 32. }))
                     .when(compact, |row| row.justify_center())
                     .when(!compact, |row| row.pl(px(5.)))
                     .child(img(LOGO.clone()).size(px(39.)))
@@ -167,17 +186,19 @@ impl DeskMeshApp {
                         nav.child(group(lang.t("主控台", "Controller")))
                     })
                     .child(self.navigation(AppMode::Controller, compact, cx))
+                    .child(self.navigation(AppMode::Topology, compact, cx))
                     .child(self.navigation(AppMode::Agent, compact, cx))
                     .child(self.navigation(AppMode::Activity, compact, cx))
-                    .child(div().h(px(15.)))
+                    .child(div().h(px(if short { 5. } else { 15. })))
                     .when(!compact, |nav| {
                         nav.child(group(lang.t("此电脑", "This computer")))
                     })
                     .when(compact, |nav| nav.child(divider(cx)))
-                    .child(self.navigation(AppMode::Node, compact, cx)),
+                    .child(self.navigation(AppMode::Node, compact, cx))
+                    .child(self.navigation(AppMode::Settings, compact, cx)),
             )
             .child(div().flex_1())
-            .when(!compact, |side| {
+            .when(!compact && !short, |side| {
                 side.child(
                     v_flex()
                         .mx(px(10.))
@@ -325,6 +346,7 @@ impl Render for DeskMeshApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = f32::from(window.viewport_size().width);
         let compact = width < 975.;
+        let short = window.viewport_size().height < px(625.);
         let sidebar = if compact { 96. } else { 214. };
         let pad = if width < 1050. { 23. } else { 34. };
         let content_width = (width - sidebar - 2. * pad).min(1120.);
@@ -333,6 +355,12 @@ impl Render for DeskMeshApp {
         let body = match self.mode {
             AppMode::Controller => self
                 .render_controller_view(content_width, cx)
+                .into_any_element(),
+            AppMode::Topology => self
+                .render_topology_view(content_width, cx)
+                .into_any_element(),
+            AppMode::Settings => self
+                .render_settings_view(content_width, cx)
                 .into_any_element(),
             AppMode::Node => self.render_node_view(content_width, cx).into_any_element(),
             AppMode::Agent => self.render_agent_view(cx).into_any_element(),
@@ -412,7 +440,7 @@ impl Render for DeskMeshApp {
             .items_stretch()
             .bg(t.background)
             .text_color(t.foreground)
-            .child(self.sidebar(sidebar, compact, cx))
+            .child(self.sidebar(sidebar, compact, short, cx))
             .child(main)
     }
 }

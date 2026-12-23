@@ -4,8 +4,8 @@ use deskmesh_crypto::{
     generate_pairing_code, unix_now_secs,
 };
 use deskmesh_protocol::{
-    Arch, ControlRequest, ControlResponse, NodeId, NodeInfo, NodeStatus, OsKind, PairingCode,
-    PermissionLevel,
+    Arch, ControlRequest, ControlResponse, LinkStats, NodeId, NodeInfo, NodeStatus, OsKind,
+    PairingCode, PermissionLevel,
 };
 use deskmesh_transport::{NodeRequestHandler, QuicClient, QuicNodeServer, TransportConfig};
 use std::sync::Arc;
@@ -22,8 +22,17 @@ impl NodeRequestHandler for TestHandler {
     async fn handle_control(&self, req: ControlRequest) -> ControlResponse {
         match req {
             ControlRequest::Ping => ControlResponse::Pong,
-            ControlRequest::GetNodeInfo => ControlResponse::NodeInfo {
+            ControlRequest::GetNodeInfo { .. } => ControlResponse::NodeInfo {
                 info: self.info.clone(),
+                load: None,
+                // Simulate an older node with no load data and untrusted counters.
+                link: Some(LinkStats {
+                    session_id: 17,
+                    elapsed_ms: u64::MAX,
+                    tx_bytes: 0,
+                    rx_bytes: 0,
+                    rtt_us: u64::MAX,
+                }),
             },
             ControlRequest::TriggerKillSwitch => ControlResponse::Ack,
             ControlRequest::ExecCommand { .. } => {
@@ -158,6 +167,25 @@ async fn pairing_then_pinned_mtls_ping_and_node_info() {
     session.ping().await.expect("ping -> pong");
     let info = session.get_node_info().await.expect("get_node_info");
     assert_eq!(info, node_info);
+    for include_metrics in [false, true] {
+        let ControlResponse::NodeInfo {
+            link, load: None, ..
+        } = session
+            .request(&ControlRequest::GetNodeInfo { include_metrics })
+            .await
+            .expect("read connection stats")
+        else {
+            panic!("expected metadata")
+        };
+        if include_metrics {
+            let link = link.expect("controller-provided counters");
+            assert!(link.rx_bytes > 0 && link.tx_bytes > 0);
+            assert!(link.elapsed_ms < u64::MAX);
+            assert!(link.rtt_us < u64::MAX);
+        } else {
+            assert!(link.is_none());
+        }
+    }
 
     session.close();
     cancel.cancel();

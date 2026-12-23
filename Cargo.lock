@@ -1572,7 +1572,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1598,7 +1598,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-controller"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "deskmesh-crypto",
  "deskmesh-discovery",
@@ -1617,7 +1617,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-crypto"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "deskmesh-protocol",
  "hex",
@@ -1637,7 +1637,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-desktop"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "deskmesh-controller",
  "deskmesh-discovery",
@@ -1649,8 +1649,10 @@ dependencies = [
  "gpui-kit",
  "gpui_platform",
  "if-addrs",
+ "serde",
  "serde_json",
  "sys-locale",
+ "tempfile",
  "time",
  "tokio",
  "tokio-util",
@@ -1658,7 +1660,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-discovery"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "deskmesh-protocol",
  "mdns-sd",
@@ -1670,7 +1672,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-exec"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "deskmesh-protocol",
@@ -1683,7 +1685,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-gui"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "ashpd 0.14.3",
@@ -1704,7 +1706,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-mcp"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "deskmesh-controller",
@@ -1725,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-node"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "deskmesh-controller",
@@ -1737,6 +1739,7 @@ dependencies = [
  "deskmesh-transport",
  "parking_lot",
  "serde",
+ "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -1746,7 +1749,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-protocol"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "directories",
  "serde",
@@ -1757,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-transport"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "deskmesh-crypto",
@@ -1765,6 +1768,7 @@ dependencies = [
  "hex",
  "parking_lot",
  "quinn",
+ "rand 0.9.5",
  "rustls",
  "rustls-pki-types",
  "serde",

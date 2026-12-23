@@ -1,4 +1,7 @@
 use crate::backend::{Activity, ActivityLog, DesktopBackend, DesktopSnapshot, EmergencyAction};
+use crate::monitor::{Monitor, MonitorEvent, Plan};
+use crate::preferences::{Appearance, Preferences, SaveState};
+use crate::views::apply_theme;
 use deskmesh_discovery::DEFAULT_QUIC_PORT;
 use deskmesh_protocol::{NodeId, NodeInfo, PairingCode, PermissionLevel};
 use gpui_kit::component::input::{InputEvent, InputState, OtpEvent, OtpState};
@@ -12,12 +15,15 @@ use tokio::time::timeout;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppMode {
     Controller,
+    Topology,
+    Settings,
     Node,
     Agent,
     Activity,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Language {
     Chinese,
     English,
@@ -43,6 +49,7 @@ pub enum NodeAction {
 enum BackendEvent {
     Snapshot(Box<DesktopSnapshot>),
     SnapshotTimeout,
+    Monitor(MonitorEvent),
     PairResult(Result<NodeInfo, String>),
     InspectResult(NodeId, Result<NodeInfo, String>),
     NodeResult(Result<(), String>),
@@ -59,6 +66,9 @@ pub struct DeskMeshApp {
     pub mode: AppMode,
     pub page_scroll: ScrollHandle,
     pub lang: Language,
+    pub preferences: Preferences,
+    pub save_state: SaveState,
+    pub monitor: Monitor,
     pub snapshot: DesktopSnapshot,
     pub loaded: bool,
     pub stale: bool,
@@ -116,11 +126,19 @@ impl DeskMeshApp {
         let backend = Arc::new(DesktopBackend::new());
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         let (refresh_tx, mut refresh_rx) = watch::channel(AppMode::Controller);
-        let lang = if sys_locale::get_locale().is_some_and(|locale| locale.starts_with("zh")) {
-            Language::Chinese
-        } else {
-            Language::English
+        let (preferences, save_state) = match Preferences::read(&Preferences::path()) {
+            Ok(prefs) => (prefs, SaveState::Loaded),
+            Err(_) => (Preferences::default(), SaveState::ReadError),
         };
+        let lang = preferences.locale();
+        apply_theme(preferences.appearance.resolve(window.appearance()), cx);
+        cx.observe_window_appearance(window, |this, window, cx| {
+            if this.preferences.appearance == Appearance::System {
+                apply_theme(window.appearance().into(), cx);
+                cx.notify();
+            }
+        })
+        .detach();
         gpui_kit::component::set_locale(lang.t("zh-CN", "en"));
 
         let pair_addr_input =
@@ -202,6 +220,9 @@ impl DeskMeshApp {
             mode: AppMode::Controller,
             page_scroll: ScrollHandle::new(),
             lang,
+            preferences,
+            save_state,
+            monitor: Monitor::default(),
             snapshot: DesktopSnapshot::default(),
             loaded: false,
             stale: false,
@@ -219,7 +240,7 @@ impl DeskMeshApp {
             startup_permission: PermissionLevel::TestMode,
             node_error: None,
             confirm_full_control: false,
-            hide_code: false,
+            hide_code: preferences.hide_code,
             stop_pending: false,
             stop_error: None,
             activity: Ok(Vec::new()),
@@ -230,6 +251,64 @@ impl DeskMeshApp {
             event_tx,
             refresh_tx,
         }
+    }
+
+    pub fn set_preferences(
+        &mut self,
+        prefs: Preferences,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preferences.appearance != prefs.appearance {
+            apply_theme(prefs.appearance.resolve(window.appearance()), cx);
+        }
+        if self.preferences.language != prefs.language {
+            self.lang = prefs.locale();
+            gpui_kit::component::set_locale(self.lang.t("zh-CN", "en"));
+            self.pair_error = None;
+        }
+        if self.preferences.hide_code != prefs.hide_code {
+            self.hide_code = prefs.hide_code;
+        }
+        if self.preferences.interval != prefs.interval {
+            self.monitor.paused = false;
+        }
+        self.preferences = prefs;
+        self.save_state = match prefs.write(&Preferences::path()) {
+            Ok(()) => SaveState::Saved,
+            Err(_) => SaveState::WriteError,
+        };
+        self.sync_monitor(false);
+        cx.notify();
+    }
+
+    pub fn can_monitor(&self) -> bool {
+        self.mode == AppMode::Topology
+            && self.snapshot.controller.connected
+            && !self.stale
+            && !self.stop_pending
+            && !self.is_emergency_stopped()
+    }
+
+    pub fn sync_monitor(&mut self, manual: bool) {
+        let plan = if self.can_monitor() {
+            let period = if self.monitor.paused {
+                None
+            } else {
+                self.preferences.interval.period()
+            };
+            Plan::new(&self.snapshot.controller.paired, period)
+        } else {
+            Plan::default()
+        };
+        let tx = self.event_tx.clone();
+        self.monitor.configure(
+            plan,
+            manual,
+            &self.runtime,
+            self.backend.clone(),
+            move |event| tx.send(BackendEvent::Monitor(event)).is_ok(),
+        );
     }
 
     pub fn refresh(&self) {
@@ -243,8 +322,25 @@ impl DeskMeshApp {
             if self.mode == AppMode::Controller && !self.pairing {
                 self.clear_pairing(window, cx);
             }
+            if self.mode == AppMode::Topology && page == AppMode::Controller {
+                // Carry the verified metadata and its original timestamp into
+                // device details, without retaining the chart or sampling there.
+                self.inspection = self
+                    .selected_node()
+                    .and_then(|node| self.monitor.get(&node.id))
+                    .and_then(|record| {
+                        Some(Ok(Inspection {
+                            info: record.latest.as_ref()?.info.clone(),
+                            checked_at: record.checked_at?,
+                        }))
+                    });
+            }
             self.local_addresses = None;
             self.mode = page;
+            if page == AppMode::Node {
+                self.hide_code = self.preferences.hide_code;
+            }
+            self.sync_monitor(false);
             self.page_scroll.set_offset(Point::default());
         }
         self.refresh();
@@ -264,7 +360,15 @@ impl DeskMeshApp {
 
     fn receive(&mut self, event: BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            BackendEvent::SnapshotTimeout => self.stale = true,
+            BackendEvent::Monitor(event) => {
+                if !self.monitor.apply(event) {
+                    return;
+                }
+            }
+            BackendEvent::SnapshotTimeout => {
+                self.stale = true;
+                self.sync_monitor(false);
+            }
             BackendEvent::Snapshot(snapshot) => {
                 if self.loaded && !self.stale && *snapshot == self.snapshot {
                     if self.mode == AppMode::Node && snapshot.node.pairing_expires_at.is_some() {
@@ -284,6 +388,11 @@ impl DeskMeshApp {
                         .first()
                         .map(|node| node.id.clone());
                 }
+                if self.snapshot.node.pairing_code != snapshot.node.pairing_code
+                    || self.snapshot.node.pairing_expires_at != snapshot.node.pairing_expires_at
+                {
+                    self.hide_code = self.preferences.hide_code;
+                }
                 if self.snapshot.node.info != snapshot.node.info {
                     self.confirm_full_control = false;
                     if snapshot.node.embedded
@@ -298,6 +407,7 @@ impl DeskMeshApp {
                 }
                 let previous = self.selected_node().cloned();
                 self.snapshot = *snapshot;
+                self.sync_monitor(false);
                 if self.selected_node() != previous.as_ref() {
                     self.inspection = None;
                 }
@@ -346,6 +456,7 @@ impl DeskMeshApp {
                 self.refresh();
             }
             BackendEvent::StopResult(result) => {
+                self.stale = true;
                 self.stop_error = result.err();
                 self.stop_pending = false;
                 self.inspection = None;
@@ -460,7 +571,10 @@ impl DeskMeshApp {
         let backend = self.backend.clone();
         let tx = self.event_tx.clone();
         self.runtime.spawn(async move {
-            let result = backend.inspect_node(id.clone()).await;
+            let result = backend
+                .query_node(&id, false)
+                .await
+                .map(|reading| reading.info);
             let _ = tx.send(BackendEvent::InspectResult(id, result));
         });
         cx.notify();
@@ -476,6 +590,7 @@ impl DeskMeshApp {
         }
         self.paired_name = None;
         self.stop_pending = true;
+        self.sync_monitor(false);
         self.stop_error = None;
         let backend = self.backend.clone();
         let tx = self.event_tx.clone();
@@ -509,6 +624,9 @@ impl DeskMeshApp {
             self.startup_permission = level;
             cx.notify();
             return;
+        }
+        if action == NodeAction::Regenerate {
+            self.hide_code = self.preferences.hide_code;
         }
         let startup_permission = self.startup_permission;
         let lang = self.lang;
