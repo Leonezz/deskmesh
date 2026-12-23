@@ -27,4 +27,6 @@ wix build $WxsPath `
   -d BinDir="$ResolvedBin" `
   -d IconPath="$IconPath" `
   -o $MsiOut
+$PdbOut = [System.IO.Path]::ChangeExtension($MsiOut, ".wixpdb")
+if (Test-Path $PdbOut) { Remove-Item -Force $PdbOut }
 Write-Host "Created $MsiOut"

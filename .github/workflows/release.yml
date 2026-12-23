@@ -4,34 +4,95 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and publish (defaults to current ref)"
+        required: false
+        type: string
+      runner_mode:
+        description: "Runner selection (auto falls back to GitHub-hosted when offline)"
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - self-hosted
+          - github-hosted
 
 permissions:
   contents: write
 
 jobs:
+  resolve-runners:
+    name: Resolve Runners
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      macos_os: ${{ steps.pick.outputs.macos_os }}
+      linux_os: ${{ steps.pick.outputs.linux_os }}
+    steps:
+      - id: pick
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          RUNNER_MODE: ${{ inputs.runner_mode || 'auto' }}
+          RUNNER_CHECK_TOKEN: ${{ secrets.RUNNER_CHECK_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          MAC_OS='"macos-latest"'
+          LINUX_OS='"ubuntu-latest"'
+
+          if [ "$RUNNER_MODE" = "self-hosted" ]; then
+            MAC_OS='["self-hosted","macOS","ARM64","local-mac"]'
+            LINUX_OS='["self-hosted","Linux","X64","local-linux"]'
+          elif [ "$RUNNER_MODE" = "auto" ] && [ -n "$RUNNER_CHECK_TOKEN" ]; then
+            RUNNERS_JSON="$(curl -fsSL \
+              -H "Authorization: Bearer $RUNNER_CHECK_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GH_REPO}/actions/runners" || echo '{"runners":[]}')"
+            if printf '%s' "$RUNNERS_JSON" | jq -e '.runners[] | select(.status == "online" and (.labels | map(.name) | index("local-mac")))' >/dev/null 2>&1; then
+              MAC_OS='["self-hosted","macOS","ARM64","local-mac"]'
+            fi
+            if printf '%s' "$RUNNERS_JSON" | jq -e '.runners[] | select(.status == "online" and (.labels | map(.name) | index("local-linux")))' >/dev/null 2>&1; then
+              LINUX_OS='["self-hosted","Linux","X64","local-linux"]'
+            fi
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "macos_os=$MAC_OS" >> "$GITHUB_OUTPUT"
+          echo "linux_os=$LINUX_OS" >> "$GITHUB_OUTPUT"
+          echo "Selected tag=$TAG macOS=$MAC_OS Linux=$LINUX_OS (mode=$RUNNER_MODE)"
+
   build:
     name: Build (${{ matrix.target }})
+    needs: resolve-runners
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: ${{ fromJson(needs.resolve-runners.outputs.macos_os) }}
             target: aarch64-apple-darwin
-          - os: ubuntu-latest
+          - os: ${{ fromJson(needs.resolve-runners.outputs.linux_os) }}
             target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-runners.outputs.tag }}
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment != 'self-hosted'
 
       - name: Install Linux GPUI dependencies
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -95,7 +156,7 @@ jobs:
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           chmod +x packaging/macos/package_macos.sh
-          packaging/macos/package_macos.sh "${{ github.ref_name }}" "target/${{ matrix.target }}/release" dist
+          packaging/macos/package_macos.sh "${{ needs.resolve-runners.outputs.tag }}" "target/${{ matrix.target }}/release" dist
 
       - name: Cleanup Apple signing keychain and API key
         if: always() && runner.os == 'macOS'
@@ -109,13 +170,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           chmod +x packaging/linux/package_deb.sh
-          packaging/linux/package_deb.sh "${{ github.ref_name }}" "target/${{ matrix.target }}/release" dist
+          packaging/linux/package_deb.sh "${{ needs.resolve-runners.outputs.tag }}" "target/${{ matrix.target }}/release" dist
 
       - name: Package Windows .msi and OTA zip
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          ./packaging/windows/package_msi.ps1 -Tag "${{ github.ref_name }}" -BinDir "target/${{ matrix.target }}/release" -OutDir "dist"
+          ./packaging/windows/package_msi.ps1 -Tag "${{ needs.resolve-runners.outputs.tag }}" -BinDir "target/${{ matrix.target }}/release" -OutDir "dist"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -126,11 +187,13 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [resolve-runners, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-runners.outputs.tag }}
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -142,13 +205,15 @@ jobs:
           cp packaging/install.sh dist/install.sh
           cp packaging/install.ps1 dist/install.ps1
           chmod +x dist/install.sh
+          rm -f dist/*.wixpdb
       - name: Generate SHA256SUMS.txt
         run: |
           cd dist
-          sha256sum deskmesh-* DeskMesh-* install.sh install.ps1 > SHA256SUMS.txt
+          sha256sum deskmesh* DeskMesh* install.sh install.ps1 > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.resolve-runners.outputs.tag }}
           files: dist/*
           generate_release_notes: true
