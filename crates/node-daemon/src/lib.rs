@@ -11,18 +11,20 @@ use deskmesh_exec::{ExecEngine, ExecRequest, LocalExecEngine, ProcessId};
 use deskmesh_gui::{GuardedGuiEngine, GuiEngine, LocalGuiEngine, check_platform_environment};
 use deskmesh_protocol::{
     Arch, ControlRequest, ControlResponse, DeskMeshPaths, NodeId, NodeInfo, NodeIpcRequest,
-    NodeIpcResponse, NodeStatus, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel,
+    NodeIpcResponse, NodeLoad, NodeStatus, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel,
     TransferDirection,
 };
 use deskmesh_transport::{
     NodeRequestHandler, QuicNodeServer, TransportConfig, default_node_ipc_path, serve_ipc,
 };
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use sysinfo::{MINIMUM_CPU_UPDATE_INTERVAL, MemoryRefreshKind, System};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -133,11 +135,46 @@ impl NodePolicyState {
     }
 }
 
+/// A single baseline shared by all paired controllers. No periodic background
+/// task and no process list, file names, or host network interfaces are read.
+#[derive(Default)]
+struct LoadSampler {
+    system: System,
+    previous: Option<(Instant, NodeLoad)>,
+}
+
+impl LoadSampler {
+    fn sample(&mut self) -> NodeLoad {
+        if let Some((at, load)) = self.previous
+            && at.elapsed() < MINIMUM_CPU_UPDATE_INTERVAL
+        {
+            return load;
+        }
+        self.system.refresh_cpu_usage();
+        self.system
+            .refresh_memory_specifics(MemoryRefreshKind::new().with_ram());
+        let cpu = self.system.global_cpu_usage();
+        let warm = self
+            .previous
+            .is_some_and(|(at, _)| at.elapsed() <= Duration::from_secs(30));
+        let load = NodeLoad {
+            cpu_tenths_percent: (warm && !self.system.cpus().is_empty() && cpu.is_finite())
+                .then(|| (cpu.clamp(0., 100.) * 10.).round() as u16),
+            used_memory_bytes: self.system.used_memory(),
+            total_memory_bytes: self.system.total_memory(),
+            uptime_secs: System::uptime(),
+        };
+        self.previous = Some((Instant::now(), load));
+        load
+    }
+}
+
 struct NodeRpcHandler {
     node_id: NodeId,
     display_name: String,
     local_addr: SocketAddr,
     policy: NodePolicyState,
+    sampler: Arc<Mutex<LoadSampler>>,
     exec: Arc<LocalExecEngine>,
     gui: Arc<GuardedGuiEngine>,
     snapshots: Arc<SnapshotManager>,
@@ -167,9 +204,22 @@ impl NodeRequestHandler for NodeRpcHandler {
     async fn handle_control(&self, req: ControlRequest) -> ControlResponse {
         match req {
             ControlRequest::Ping => ControlResponse::Pong,
-            ControlRequest::GetNodeInfo => ControlResponse::NodeInfo {
-                info: self.current_node_info(),
-            },
+            ControlRequest::GetNodeInfo { include_metrics } => {
+                let load = if include_metrics && !self.policy.kill_switch().is_triggered() {
+                    let sampler = self.sampler.clone();
+                    tokio::task::spawn_blocking(move || sampler.lock().sample())
+                        .await
+                        .ok()
+                } else {
+                    None
+                };
+                let info = self.current_node_info();
+                ControlResponse::NodeInfo {
+                    load: load.filter(|_| info.status == NodeStatus::Online),
+                    info,
+                    link: None,
+                }
+            }
             ControlRequest::TriggerKillSwitch => {
                 self.policy.kill_switch().trigger();
                 ControlResponse::Ack
@@ -388,6 +438,7 @@ impl NodeService {
             display_name: config.display_name.clone(),
             local_addr,
             policy: policy.clone(),
+            sampler: Arc::default(),
             exec,
             gui,
             snapshots,

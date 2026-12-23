@@ -12,6 +12,7 @@ deskmesh-protocol.workspace = true
 hex.workspace = true
 parking_lot.workspace = true
 quinn.workspace = true
+rand.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true

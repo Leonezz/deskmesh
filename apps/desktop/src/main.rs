@@ -1,5 +1,7 @@
 mod app;
 mod backend;
+mod monitor;
+mod preferences;
 mod views;
 
 use app::DeskMeshApp;
@@ -12,7 +14,6 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
-            views::apply_theme(cx.window_appearance().into(), cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([KeyBinding::new(
                 if cfg!(target_os = "macos") {

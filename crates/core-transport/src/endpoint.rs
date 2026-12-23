@@ -13,7 +13,8 @@ use deskmesh_crypto::{
     TrustStore, TrustedPeer, unix_now_secs,
 };
 use deskmesh_protocol::{
-    ControlRequest, ControlResponse, FileTransferAck, NodeInfo, PairingCode, TransferDirection,
+    ControlRequest, ControlResponse, FileTransferAck, LinkStats, NodeInfo, PairingCode,
+    TransferDirection,
 };
 use parking_lot::Mutex;
 use quinn::{Connection, Endpoint, IdleTimeout, VarInt};
@@ -21,7 +22,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -410,6 +411,8 @@ async fn handle_control_connection(conn: Connection, handler: Arc<dyn NodeReques
 #[derive(Clone)]
 pub struct ControlSession {
     connection: Connection,
+    session_id: u64,
+    started: Instant,
     peer_fingerprint: deskmesh_crypto::Fingerprint,
 }
 
@@ -440,7 +443,28 @@ impl ControlSession {
         send.finish()
             .map_err(|err| TransportError::Stream(format!("finish control stream: {err}")))?;
 
-        read_frame(&mut recv).await
+        let mut response = read_frame(&mut recv).await?;
+        if let ControlResponse::NodeInfo { link, .. } = &mut response {
+            // Never trust counters supplied by a remote peer. Only the local QUIC
+            // connection knows how many bytes this controller actually exchanged.
+            *link = matches!(
+                req,
+                ControlRequest::GetNodeInfo {
+                    include_metrics: true
+                }
+            )
+            .then(|| {
+                let stats = self.connection.stats();
+                LinkStats {
+                    session_id: self.session_id,
+                    elapsed_ms: self.started.elapsed().as_millis() as u64,
+                    tx_bytes: stats.udp_tx.bytes,
+                    rx_bytes: stats.udp_rx.bytes,
+                    rtt_us: stats.path.rtt.as_micros() as u64,
+                }
+            });
+        }
+        Ok(response)
     }
 
     /// Send a heartbeat `Ping` and verify a `Pong` response.
@@ -455,8 +479,13 @@ impl ControlSession {
 
     /// Query the node's live metadata (`NodeInfo`).
     pub async fn get_node_info(&self) -> Result<NodeInfo, TransportError> {
-        match self.request(&ControlRequest::GetNodeInfo).await? {
-            ControlResponse::NodeInfo { info } => Ok(info),
+        match self
+            .request(&ControlRequest::GetNodeInfo {
+                include_metrics: false,
+            })
+            .await?
+        {
+            ControlResponse::NodeInfo { info, .. } => Ok(info),
             other => Err(TransportError::Protocol(format!(
                 "expected NodeInfo, got {other:?}"
             ))),
@@ -628,6 +657,8 @@ impl QuicClient {
         let peer_fingerprint = extract_peer_fingerprint(&conn)?;
         Ok(ControlSession {
             connection: conn,
+            session_id: rand::random(),
+            started: Instant::now(),
             peer_fingerprint,
         })
     }

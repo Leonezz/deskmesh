@@ -146,6 +146,26 @@ pub struct NodeInfo {
     pub address: Option<String>,
 }
 
+/// Aggregate host measurements. CPU needs two observations, so a cold sample has no value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeLoad {
+    pub cpu_tenths_percent: Option<u16>,
+    pub used_memory_bytes: u64,
+    pub total_memory_bytes: u64,
+    pub uptime_secs: u64,
+}
+
+/// QUIC counters observed by the controller, including protocol overhead.
+/// The session and monotonic elapsed time make rate calculations independent of wall clocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkStats {
+    pub session_id: u64,
+    pub elapsed_ms: u64,
+    pub tx_bytes: u64,
+    pub rx_bytes: u64,
+    pub rtt_us: u64,
+}
+
 /// Validated 6-digit ASCII numeric pairing code used for SPAKE2 bootstrap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -353,7 +373,10 @@ pub struct DiscoveredPeer {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ControlRequest {
     Ping,
-    GetNodeInfo,
+    GetNodeInfo {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_metrics: bool,
+    },
     TriggerKillSwitch,
     ResetKillSwitch,
     ExecCommand {
@@ -400,6 +423,10 @@ pub enum ControlResponse {
     Pong,
     NodeInfo {
         info: NodeInfo,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        load: Option<NodeLoad>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<LinkStats>,
     },
     Ack,
     CommandResult {
@@ -592,6 +619,57 @@ mod tests {
         let encoded = serde_json::to_string(&info).expect("serialize NodeInfo");
         let decoded: NodeInfo = serde_json::from_str(&encoded).expect("deserialize NodeInfo");
         assert_eq!(decoded, info);
+    }
+
+    #[test]
+    fn node_metrics_are_optional_for_legacy_peers() {
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum LegacyRequest {
+            GetNodeInfo,
+        }
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum LegacyResponse {
+            NodeInfo { info: NodeInfo },
+        }
+
+        let plain = serde_json::json!({"type":"get_node_info"});
+        let request = ControlRequest::GetNodeInfo {
+            include_metrics: false,
+        };
+        assert_eq!(serde_json::to_value(&request).unwrap(), plain);
+        assert_eq!(
+            serde_json::from_value::<ControlRequest>(plain).unwrap(),
+            request
+        );
+        let extended = serde_json::to_value(ControlRequest::GetNodeInfo {
+            include_metrics: true,
+        })
+        .unwrap();
+        assert!(serde_json::from_value::<LegacyRequest>(extended).is_ok());
+
+        let basic = serde_json::json!({
+            "type": "node_info",
+            "info": { "id":"test", "name":"test", "os": OsKind::Linux, "arch": Arch::X86_64,
+                      "status":NodeStatus::Online, "permission":PermissionLevel::ReadOnly,
+                      "resolution":null, "address":null }
+        });
+        let mut response = serde_json::from_value::<ControlResponse>(basic.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&response).unwrap(), basic);
+        let ControlResponse::NodeInfo { load, link, .. } = &mut response else {
+            panic!()
+        };
+        assert!(load.is_none() && link.is_none());
+        *load = Some(NodeLoad {
+            cpu_tenths_percent: None,
+            used_memory_bytes: 1,
+            total_memory_bytes: 2,
+            uptime_secs: 3,
+        });
+        let LegacyResponse::NodeInfo { info } =
+            serde_json::from_value(serde_json::to_value(response).unwrap()).unwrap();
+        assert_eq!(info.id, NodeId::new("test"));
     }
 
     #[test]

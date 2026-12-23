@@ -2,7 +2,9 @@ mod activity;
 mod agent;
 mod controller;
 mod node;
+mod settings;
 mod top_bar;
+mod topology;
 
 use crate::app::Language;
 use deskmesh_protocol::PermissionLevel;

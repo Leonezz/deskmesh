@@ -3,7 +3,8 @@ use deskmesh_gui::check_platform_environment;
 use deskmesh_node::{NodeConfig, NodeService};
 use deskmesh_protocol::{
     ControlRequest, ControlResponse, DeskMeshPaths, DiscoveredPeer, IpcRequest, IpcResponse,
-    NodeId, NodeInfo, NodeIpcRequest, NodeIpcResponse, PermissionLevel, PlatformCheckItem,
+    LinkStats, NodeId, NodeInfo, NodeIpcRequest, NodeIpcResponse, NodeLoad, PermissionLevel,
+    PlatformCheckItem,
 };
 use deskmesh_transport::ipc_call;
 use std::io::{Read, Seek, SeekFrom};
@@ -12,6 +13,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
+
+pub struct NodeReading {
+    pub info: NodeInfo,
+    pub load: Option<NodeLoad>,
+    pub link: Option<LinkStats>,
+}
 
 /// Snapshot of live Controller daemon state obtained via local IPC.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -345,20 +352,24 @@ impl DesktopBackend {
         }
     }
 
-    pub async fn inspect_node(&self, id: NodeId) -> Result<NodeInfo, String> {
+    pub async fn query_node(
+        &self,
+        id: &NodeId,
+        include_metrics: bool,
+    ) -> Result<NodeReading, String> {
         let request = IpcRequest::ForwardControl {
             node: id.to_string(),
-            request: ControlRequest::GetNodeInfo,
+            request: ControlRequest::GetNodeInfo { include_metrics },
         };
         match timeout(
-            Duration::from_secs(10),
+            Duration::from_secs(if include_metrics { 5 } else { 10 }),
             ipc_call(&self.controller_ipc, &request),
         )
         .await
         {
             Ok(Ok(IpcResponse::Control {
-                response: ControlResponse::NodeInfo { info },
-            })) if info.id == id => Ok(info),
+                response: ControlResponse::NodeInfo { info, load, link },
+            })) if &info.id == id => Ok(NodeReading { info, load, link }),
             Ok(Ok(
                 IpcResponse::Error { message, .. }
                 | IpcResponse::Control {
@@ -507,6 +518,95 @@ mod tests {
     use super::*;
     use deskmesh_protocol::{Arch, NodeStatus, OsKind};
     use std::io::Cursor;
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_node_does_not_hold_back_healthy_node_samples() {
+        use crate::monitor::{Monitor, Plan, Reachability};
+        use deskmesh_transport::serve_ipc;
+
+        fn host(id: &str) -> NodeInfo {
+            NodeInfo {
+                id: NodeId::new(id),
+                name: id.into(),
+                os: OsKind::Linux,
+                arch: Arch::X86_64,
+                status: NodeStatus::Online,
+                permission: PermissionLevel::ReadOnly,
+                resolution: None,
+                address: Some("127.0.0.1:48120".into()),
+            }
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("c.sock");
+            let mut backend = DesktopBackend::new();
+            backend.controller_ipc = path.to_string_lossy().into_owned();
+            let socket = backend.controller_ipc.clone();
+            let cancel = CancellationToken::new();
+            let stop = cancel.clone();
+            let server = tokio::spawn(async move {
+                let gate = stop.clone();
+                serve_ipc(&socket, stop, move |req: IpcRequest| {
+                    let gate = gate.clone();
+                    async move {
+                        let IpcRequest::ForwardControl {
+                            node,
+                            request:
+                                ControlRequest::GetNodeInfo {
+                                    include_metrics: true,
+                                },
+                        } = req
+                        else {
+                            panic!("expected a sample request")
+                        };
+                        if node == "slow" {
+                            gate.cancelled().await;
+                        }
+                        IpcResponse::Control {
+                            response: ControlResponse::NodeInfo {
+                                info: host(&node),
+                                load: None,
+                                link: None,
+                            },
+                        }
+                    }
+                })
+                .await
+            });
+            let mut monitor = Monitor::default();
+            let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+            timeout(Duration::from_secs(3), async {
+                while !path.exists() {
+                    tokio::task::yield_now().await;
+                }
+                monitor.configure(
+                    Plan::new(
+                        &[host("slow"), host("fast")],
+                        Some(Duration::from_millis(350)),
+                    ),
+                    false,
+                    &runtime,
+                    Arc::new(backend),
+                    move |event| tx.send(event).is_ok(),
+                );
+                for _ in 0..2 {
+                    assert!(monitor.apply(events.recv().await.unwrap()));
+                    assert!(monitor.status(&host("fast")) == Reachability::Online);
+                    assert!(monitor.status(&host("slow")) == Reachability::Unknown);
+                }
+            })
+            .await
+            .expect("two fast samples before the blocked peer replies");
+            drop(monitor);
+            cancel.cancel();
+            server.await.unwrap().unwrap();
+        });
+    }
 
     #[test]
     fn resuming_one_service_never_resets_the_other_service() {
