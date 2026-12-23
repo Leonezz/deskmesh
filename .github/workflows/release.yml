@@ -70,7 +70,7 @@ jobs:
     name: Build (${{ matrix.target }})
     needs: resolve-runners
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: ${{ contains(matrix.os, 'local-mac') && 90 || 35 }}
     strategy:
       fail-fast: false
       matrix:
