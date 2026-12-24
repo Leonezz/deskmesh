@@ -158,7 +158,7 @@
         <p>在「设备网络 → 添加设备」选择附近的测试机。核对两边显示的节点指纹，亲自输入配对码，点击「配对设备」。点「读取状态」确认能收到响应。</p>
       </li>
       <li><h3>接入你的编程助手</h3>
-        <p>保持主控运行。从「MCP 接入」复制生成的配置，合并到客户端已有的 MCP 服务列表。重载客户端后，让 Agent 调用 <code>list_nodes</code>。</p>
+        <p>保持主控运行。从「MCP 接入」复制生成的配置，合并到客户端已有的 MCP 服务列表。重载客户端后，让 Agent 调用 <code>list_nodes</code>。 <a href="#check-pairing"><u>确认设备是否在线</u></a></p>
         <a class="more" href="#agent">复制指引或 JSON 配置<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
       </li>
     </ol>
@@ -234,6 +234,11 @@
       <details>
         <summary>数据会离开局域网吗？</summary>
         <p>文件通过双向 TLS 认证的 QUIC 连接在主控与节点间直接传输，并校验 SHA-256。传输本身不会把文件内容送入模型。截屏、命令输出等工具返回值仍可能发送给你使用的模型服务商。请只配对可信电脑。</p>
+      </details>
+      <details id="check-pairing" open>
+        <summary>为什么测试机离线了，list_nodes 还能列出它？</summary>
+        <p><code>list_nodes</code> 读取已保存的配对记录。例如，Windows 笔记本合盖休眠后，名称仍可能出现在列表里。要确认它现在能否响应，请在主控的「设备网络」核对名称和 ID，再点「读取状态」。</p>
+        <p>唤醒笔记本，确认节点仍在运行，再读一次状态。如果主控能收到响应，但助手看到的列表为空，请对照这台主控的<a href="#agent">「MCP 接入」</a>检查客户端配置并重载客户端。保持只读模式就能完成这项检查。</p>
       </details>
       <details>
         <summary>附近设备里找不到测试机怎么办？</summary>

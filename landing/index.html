@@ -158,7 +158,7 @@
         <p>In <strong>Devices → Add device</strong>, select the nearby computer. Compare its fingerprint with the node, enter the code yourself and click <strong>Pair device</strong>. Choose <strong>Check status</strong> to confirm it responds.</p>
       </li>
       <li><h3>Connect your coding agent</h3>
-        <p>Keep the controller open. In <strong>MCP setup</strong>, copy the generated configuration into your MCP client, preserving the servers you already use. Reload the client and ask it to call <code>list_nodes</code>.</p>
+        <p>Keep the controller open. In <strong>MCP setup</strong>, copy the generated configuration into your MCP client, preserving the servers you already use. Reload the client and ask it to call <code>list_nodes</code>. <a href="#check-pairing"><u>Check paired devices</u></a></p>
         <a class="more" href="#agent">Copy the instructions or JSON<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
       </li>
     </ol>
@@ -234,6 +234,11 @@
       <details>
         <summary>Does everything stay on my network?</summary>
         <p>Files move directly between the controller and the node over QUIC with mutual TLS and SHA-256 checks. A file transfer does not feed the file contents through the model. Screenshots, command output and other tool results can reach the model provider you use. Only pair trusted computers.</p>
+      </details>
+      <details id="check-pairing" open>
+        <summary>Why does list_nodes show an offline computer?</summary>
+        <p><code>list_nodes</code> lists saved pairings. To check whether a device is reachable now, open Devices on the controller, match the device name and ID, then select Check status. For example, a Windows laptop can still appear in the list after you close its lid.</p>
+        <p>Wake the laptop and check that its node is running. Try Check status again. If that succeeds but your agent sees an empty list, compare the client’s configuration with <a href="#agent">MCP setup</a> on this controller and reload the client. You can do this check in Read only mode.</p>
       </details>
       <details>
         <summary>What if my computer doesn’t appear?</summary>
