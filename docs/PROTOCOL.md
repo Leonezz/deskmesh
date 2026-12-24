@@ -12,7 +12,7 @@
 | :--- | :--- | :--- |
 | `id` | `node-win-01` | 节点稳定 ID |
 | `name` | `win-test` | 人类可读主机名 |
-| `os` | `windows` / `linux` / `macos` | 操作系统类型 |
+| `os` | `windows` / `linux` / `macos` / `android` | 操作系统类型 |
 | `arch` | `x86_64` / `arm64` | CPU 架构 |
 | `fp` | `a1b2c3d4e5f6` | Ed25519 公钥 SHA-256 短指纹（前 12 位 hex） |
 | `ver` | `0.1.0` | 协议版本号 |
@@ -84,7 +84,7 @@ Controller / Node Daemon / Desktop Worker 与本机 GPUI 桌面端、CLI、MCP S
 
 ---
 
-## 5. 统一 MCP 工具契约（10 个核心工具）
+## 5. 统一 MCP 工具契约（11 个核心工具）
 
 由 `crates/mcp-server` 基于官方 `rmcp` SDK 暴露，支持 `stdio` 与 `streamable-http` 两种传输模式。
 
@@ -97,9 +97,16 @@ Controller / Node Daemon / Desktop Worker 与本机 GPUI 桌面端、CLI、MCP S
 | `process_start` | 后台启动长任务或 GUI 应用 | `node`, `command`, `cwd?`, `env?` | `process_id`, `status` |
 | `process_poll` | 增量读取后台进程输出与状态 | `node`, `process_id`, `since_offset?` | `status`, `output_chunk`, `next_offset`, `exit_code?` |
 | `process_kill` | 终止后台进程 | `node`, `process_id`, `force?` | `terminated` |
-| `screen_observe` | 截取压缩屏幕并提取可交互 UI 树 | `node`, `mode` (`image` / `tree` / `tree_and_image`), `max_width?` | `image_base64?`, `elements[]`（含 `id`, `role`, `label`, `rect`） |
+| `screen_observe` | 截图并提取可交互 UI 树 | `node`, `mode` (`image` / `tree` / `tree_and_image`), `max_width?`, `image_content?` | `image_base64?`, `elements[]`（含 `id`, `role`, `label`, `rect` 和可选 `focused`, `selected`） |
+| `android_device` | 查询电视会话、诊断设备、启动或重启获准的应用 | `node`, `action` (`status` / `diagnostics` / `launch_app` / `restart_app`), `package?` | `android_status`、`android_diagnostics` 或 `ack` |
 | `ui_action` | 执行 UI 点击、安全文本输入、快捷键、拖拽 | `node`, `action`, `element_id?`, `x?`, `y?`, `text?`, `keys?` | `ok`, `fallback_used?`, `message?` |
 | `rollback_snapshot` | 回滚测试虚拟机至干净快照 | `node`, `provider` (`parallels`/`hyperv`/`proxmox`), `target`, `snapshot` | `provider`, `target`, `snapshot`, `output` |
+
+### Android TV 会话
+
+电视端在本地开启会话，锁定应用列表与控制模式。先调用 `android_device(action="status")` 读取 `allowed_packages`、`active_package`、`read_only` 和 `shizuku`。启动和重启时需指定列表内的 `package`。重启应用及查询树莓派音频输出配置需要电视端另行连接 Shizuku。仅查看模式拒绝所有输入和应用控制。电视端拒绝文件、命令、进程和虚拟机工具。
+
+`screen_observe` 仅查看所选应用的当前窗口。Android 13 支持元素树，Android 14 起支持窗口截图。传入 `image_content=true` 时，MCP 将 PNG 放进单独的图片内容块，JSON 中不再重复携带图片数据。用 `ui_action(action="hotkey")` 每次发送一个 `up`、`down`、`left`、`right`、`center`、`back` 或 `home` 键。操作后重新观察，再使用新的元素 ID。
 
 ### 典型测试闭环调用序列
 1. `list_nodes()` → 确认 `win-test` / `linux-test` 在线

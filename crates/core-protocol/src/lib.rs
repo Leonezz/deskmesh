@@ -48,6 +48,7 @@ pub enum OsKind {
     MacOs,
     Windows,
     Linux,
+    Android,
 }
 
 impl OsKind {
@@ -56,6 +57,8 @@ impl OsKind {
             Self::MacOs
         } else if cfg!(target_os = "windows") {
             Self::Windows
+        } else if cfg!(target_os = "android") {
+            Self::Android
         } else {
             Self::Linux
         }
@@ -66,6 +69,7 @@ impl OsKind {
             Self::MacOs => "macOS",
             Self::Windows => "Windows",
             Self::Linux => "Linux",
+            Self::Android => "Android",
         }
     }
 }
@@ -291,6 +295,10 @@ pub struct UiElement {
     pub label: String,
     pub rect: NormalizedRect,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub focused: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub selected: bool,
 }
 
 /// Snapshot returned by `screen_observe`.
@@ -325,6 +333,16 @@ pub enum UiAction {
         to_x: f32,
         to_y: f32,
     },
+}
+
+/// Fixed operations only. Android does not accept executables or command lines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum AndroidOperation {
+    Status,
+    LaunchApp { package: String },
+    RestartApp { package: String },
+    Diagnostics,
 }
 
 /// Lifecycle state of a managed background process on a DeskMesh node.
@@ -409,6 +427,9 @@ pub enum ControlRequest {
     UiAction {
         action: UiAction,
     },
+    Android {
+        operation: AndroidOperation,
+    },
     RollbackSnapshot {
         provider: String,
         target: String,
@@ -455,6 +476,19 @@ pub enum ControlResponse {
     UiActionDone {
         ok: bool,
         message: Option<String>,
+    },
+    AndroidStatus {
+        api_level: u32,
+        read_only: bool,
+        shizuku: String,
+        allowed_packages: Vec<String>,
+        active_package: Option<String>,
+    },
+    AndroidDiagnostics {
+        audio_device: Option<String>,
+        available_memory_bytes: u64,
+        total_memory_bytes: u64,
+        uptime_secs: u64,
     },
     SnapshotRolledBack {
         provider: String,
@@ -619,6 +653,25 @@ mod tests {
         let encoded = serde_json::to_string(&info).expect("serialize NodeInfo");
         let decoded: NodeInfo = serde_json::from_str(&encoded).expect("deserialize NodeInfo");
         assert_eq!(decoded, info);
+    }
+
+    #[test]
+    fn tv_focus_fields_are_optional_on_the_wire() {
+        let legacy = serde_json::json!({
+            "id": 7, "role": "Button", "label": "OK", "enabled": true,
+            "rect": { "x": 0.1, "y": 0.2, "width": 0.2, "height": 0.1 }
+        });
+        let mut element: UiElement = serde_json::from_value(legacy).unwrap();
+        assert!(!element.selected && !element.focused);
+        let plain = serde_json::to_value(&element).unwrap();
+        assert!(plain.get("focused").is_none() && plain.get("selected").is_none());
+        element.focused = true;
+        let focused = serde_json::to_value(&element).unwrap();
+        assert_eq!(focused["focused"], true);
+        assert_eq!(
+            serde_json::from_value::<UiElement>(focused).unwrap(),
+            element
+        );
     }
 
     #[test]

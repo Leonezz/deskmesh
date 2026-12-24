@@ -79,13 +79,13 @@ fn onboarding(width: f32, controller: &ControllerSnapshot, lang: Language, cx: &
     };
     let hint = if first {
         lang.t(
-            "在目标电脑上启动 DeskMesh 的「本机节点」，或在那台电脑上运行下方命令。然后在这里输入配对码。",
-            "Start the local node in DeskMesh on the other computer or run this command there. Then enter its pairing code here.",
+            "在电脑上启动「本机节点」或运行下方命令。在 Android TV 上打开 DeskMesh，选择「开启会话」。然后在这里输入配对码。",
+            "Start the local node or run the command on the other computer. On Android TV, choose Start session in DeskMesh. Enter its pairing code here.",
         )
     } else {
         lang.t(
-            "每台测试机需要不同的节点名。在新电脑上运行下方命令，再把配对码填到这里。",
-            "Use a different node name for each test device. Run this command on the new computer, then enter its code here.",
+            "在新电脑上运行下方命令并使用不同的节点名，或在 Android TV 的 DeskMesh 中开启会话。然后输入配对码。",
+            "Run this command with a unique node name on the new computer, or start a session on Android TV. Enter its code here.",
         )
     };
     let content = v_flex()
@@ -122,6 +122,7 @@ pub(super) fn device_icon(os: OsKind, cx: &App) -> Div {
         OsKind::Windows => (IconName::AppWindow, t.link),
         OsKind::MacOs => (IconName::Laptop, t.sidebar_foreground),
         OsKind::Linux => (IconName::Server, t.warning),
+        OsKind::Android => (IconName::Monitor, t.success),
     };
     h_flex()
         .size(px(34.))
@@ -495,7 +496,12 @@ impl DeskMeshApp {
                     .child(field(
                         lang.t("节点权限", "Permission"),
                         verified
-                            .map(|n| permission_name(n.permission, lang))
+                            .map(|n| match (n.os, n.permission) {
+                                (OsKind::Android, PermissionLevel::TestMode) => {
+                                    lang.t("查看和控制所选应用", "View and control selected apps")
+                                }
+                                _ => permission_name(n.permission, lang),
+                            })
                             .unwrap_or(lang.t("尚未读取", "Not checked"))
                             .into(),
                     )),

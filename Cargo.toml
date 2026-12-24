@@ -12,6 +12,7 @@ members = [
     "crates/mcp-server",
     "apps/cli",
     "apps/desktop",
+    "apps/android/native",
 ]
 
 [workspace.package]

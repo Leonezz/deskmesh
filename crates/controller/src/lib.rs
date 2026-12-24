@@ -7,9 +7,9 @@ use deskmesh_discovery::{
     DiscoveredPeer, DiscoveryBackend, DiscoveryEvent, ManualDiscovery, MdnsDiscovery,
 };
 use deskmesh_protocol::{
-    Arch, ControlRequest, ControlResponse, DeskMeshPaths, IpcRequest, IpcResponse, NodeId,
-    NodeInfo, NodeStatus, ObserveMode, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel,
-    UiAction,
+    AndroidOperation, Arch, ControlRequest, ControlResponse, DeskMeshPaths, IpcRequest,
+    IpcResponse, NodeId, NodeInfo, NodeStatus, ObserveMode, OsKind, PROTOCOL_VERSION, PairingCode,
+    PermissionLevel, UiAction,
 };
 use deskmesh_transport::{
     ControlSession, QuicClient, TransportError, default_controller_ipc_path, serve_ipc,
@@ -126,6 +126,15 @@ impl NodeRegistry {
     }
 }
 
+// Until connected, use the least permissive TV mode. The TV always enforces it.
+fn initial_permission(os: OsKind) -> PermissionLevel {
+    if os == OsKind::Android {
+        PermissionLevel::ReadOnly
+    } else {
+        PermissionLevel::TestMode
+    }
+}
+
 /// Pre-extracted metadata for the unified IPC audit middleware.
 struct AuditContext {
     action: &'static str,
@@ -199,6 +208,20 @@ impl AuditContext {
                     action: "ui_action",
                     node: Some(node.clone()),
                     base_detail: summarize_ui_action(action),
+                }),
+                ControlRequest::Android { operation } => Some(Self {
+                    action: "android_device",
+                    node: Some(node.clone()),
+                    base_detail: match operation {
+                        AndroidOperation::Status => "status".into(),
+                        AndroidOperation::Diagnostics => "diagnostics".into(),
+                        AndroidOperation::LaunchApp { package } => {
+                            format!("launch_app {}", truncate_summary(package, 160))
+                        }
+                        AndroidOperation::RestartApp { package } => {
+                            format!("restart_app {}", truncate_summary(package, 160))
+                        }
+                    },
                 }),
                 ControlRequest::RollbackSnapshot {
                     provider,
@@ -313,7 +336,7 @@ impl ControllerService {
                 os: peer.os,
                 arch: peer.arch,
                 status: NodeStatus::Offline,
-                permission: PermissionLevel::TestMode,
+                permission: initial_permission(peer.os),
                 resolution: None,
                 address: None,
             });
@@ -392,6 +415,11 @@ impl ControllerService {
                 }
                 DiscoveryEvent::PeerLost(id) => {
                     reg.remove_discovered(&id);
+                    if let Some(node) = reg.paired.get_mut(id.as_str())
+                        && node.os == OsKind::Android
+                    {
+                        node.status = NodeStatus::Offline;
+                    }
                 }
             }
         }
@@ -415,18 +443,31 @@ impl ControllerService {
             .await
             .map_err(|err| ControllerError::Transport(err.to_string()))?;
 
-        let info = NodeInfo {
+        let mut info = NodeInfo {
             id: paired.node_id,
             name: paired.display_name,
             os: paired.os,
             arch: paired.arch,
             status: NodeStatus::Online,
-            permission: PermissionLevel::TestMode,
+            permission: initial_permission(paired.os),
             resolution: None,
             address: Some(addr.to_string()),
         };
 
         self.registry.write().await.upsert_paired(info.clone());
+        // TV permissions belong to the current local session. Pairing is still
+        // successful if the TV closes it before we can fetch its metadata.
+        if info.os == OsKind::Android {
+            self.evict_session(info.id.as_str()).await;
+            let _ = tokio::time::timeout(
+                Duration::from_secs(4),
+                self.ensure_session(info.id.as_str()),
+            )
+            .await;
+            if let Some(current) = self.registry.read().await.get_paired(info.id.as_str()) {
+                info = current;
+            }
+        }
         info!(node_id = %info.id, addr = %addr, "controller paired node");
         Ok(info)
     }
@@ -470,6 +511,22 @@ impl ControllerService {
             .await
             .map_err(|err| ControllerError::Transport(err.to_string()))?;
 
+        if node_info.os == OsKind::Android {
+            let live = tokio::time::timeout(Duration::from_secs(3), session.get_node_info())
+                .await
+                .map_err(|_| ControllerError::Transport("TV metadata timed out".into()))?
+                .map_err(|err| ControllerError::Transport(err.to_string()))?;
+            if live.id != node_info.id || live.os != OsKind::Android {
+                return Err(ControllerError::Transport("Unexpected TV identity".into()));
+            }
+            let mut registry = self.registry.write().await;
+            if let Some(mut node) = registry.get_paired(node_info.id.as_str()) {
+                node.resolution = live.resolution;
+                node.permission = live.permission;
+                node.status = live.status;
+                registry.upsert_paired(node);
+            }
+        }
         self.sessions
             .write()
             .await
@@ -501,6 +558,19 @@ impl ControllerService {
     }
 
     async fn dispatch_ipc(&self, req: IpcRequest) -> IpcResponse {
+        // Cover nodes without a live QUIC session when the stop was broadcast.
+        if matches!(
+            &req,
+            IpcRequest::ForwardControl { .. }
+                | IpcRequest::PushFile { .. }
+                | IpcRequest::PullFile { .. }
+        ) && self.registry.read().await.is_emergency_stopped()
+        {
+            return IpcResponse::Error {
+                code: "emergency_stop".into(),
+                message: "Remote actions are suspended during emergency stop".into(),
+            };
+        }
         match req {
             IpcRequest::GetControllerStatus => {
                 let reg = self.registry.read().await;
@@ -558,12 +628,6 @@ impl ControllerService {
                         include_metrics: true
                     }
                 ) {
-                    if self.registry.read().await.is_emergency_stopped() {
-                        return IpcResponse::Error {
-                            code: "emergency_stop".into(),
-                            message: "Monitoring is suspended during emergency stop".into(),
-                        };
-                    }
                     // A desktop client can leave the page while the IPC handler is
                     // still connecting. Bound retries here as well as in the client.
                     return tokio::time::timeout(
@@ -607,6 +671,18 @@ impl ControllerService {
         remote_path: String,
         overwrite: bool,
     ) -> IpcResponse {
+        if self
+            .registry
+            .read()
+            .await
+            .get_paired(node)
+            .is_some_and(|info| info.os == OsKind::Android)
+        {
+            return IpcResponse::Error {
+                code: "unsupported".into(),
+                message: "Android nodes do not expose the filesystem".into(),
+            };
+        }
         let session = match self.ensure_session(node).await {
             Ok(s) => s,
             Err(err) => {

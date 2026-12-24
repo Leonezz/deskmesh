@@ -49,6 +49,7 @@ fn os_to_txt(os: OsKind) -> &'static str {
         OsKind::MacOs => "macos",
         OsKind::Windows => "windows",
         OsKind::Linux => "linux",
+        OsKind::Android => "android",
     }
 }
 
@@ -57,6 +58,7 @@ fn os_from_txt(raw: &str) -> Result<OsKind, DiscoveryError> {
         "macos" => Ok(OsKind::MacOs),
         "windows" => Ok(OsKind::Windows),
         "linux" => Ok(OsKind::Linux),
+        "android" => Ok(OsKind::Android),
         other => Err(DiscoveryError::InvalidAnnouncement(format!(
             "unknown os value '{other}'"
         ))),
@@ -360,6 +362,7 @@ mod tests {
             (OsKind::Windows, Arch::X86_64),
             (OsKind::Linux, Arch::X86_64),
             (OsKind::Linux, Arch::Arm64),
+            (OsKind::Android, Arch::Arm64),
         ];
 
         for (os, arch) in cases {

@@ -66,6 +66,8 @@ pub fn parse_windows_uia_json(
                 label: n.name,
                 rect,
                 enabled: n.enabled,
+                focused: false,
+                selected: false,
             })
         })
         .collect())
