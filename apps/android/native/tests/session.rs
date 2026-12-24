@@ -161,29 +161,34 @@ async fn tv_pairing_policy_and_local_session_lifetime() {
 }
 
 #[cfg(not(target_os = "android"))]
-#[tokio::test]
-async fn controller_reports_the_tv_policy_and_blocks_files_before_opening_them() {
+async fn paired_tv(
+    dir: &std::path::Path,
+    read_only: bool,
+    ui: Arc<dyn AndroidUi>,
+) -> (
+    deskmesh_controller::ControllerService,
+    AndroidNode,
+    deskmesh_protocol::NodeInfo,
+) {
     use deskmesh_controller::{ControllerConfig, ControllerService};
-    use deskmesh_protocol::{IpcRequest, IpcResponse};
 
-    let dir = tempfile::tempdir().unwrap();
     let controller = ControllerService::start(ControllerConfig {
         enable_mdns: false,
-        data_dir: dir.path().join("controller"),
+        data_dir: dir.join("controller"),
         ..Default::default()
     })
     .unwrap();
     let tv = AndroidNode::start(
-        &dir.path().join("tv"),
+        &dir.join("tv"),
         NodeId::new("android-test"),
         "Android".into(),
         "1920x1080".into(),
-        true,
+        read_only,
         TransportConfig {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
             ..Default::default()
         },
-        Arc::new(FakeUi::default()),
+        ui,
     )
     .unwrap();
     let ticket = tv.local_status(true);
@@ -194,6 +199,16 @@ async fn controller_reports_the_tv_policy_and_blocks_files_before_opening_them()
         )
         .await
         .unwrap();
+    (controller, tv, node)
+}
+
+#[cfg(not(target_os = "android"))]
+#[tokio::test]
+async fn controller_reports_the_tv_policy_and_blocks_files_before_opening_them() {
+    use deskmesh_protocol::{IpcRequest, IpcResponse};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (controller, _tv, node) = paired_tv(dir.path(), true, Arc::new(FakeUi::default())).await;
     assert_eq!(node.resolution.as_deref(), Some("1920x1080"));
     assert_eq!(node.permission, PermissionLevel::ReadOnly);
     assert_eq!(node.os, OsKind::Android);
@@ -231,4 +246,80 @@ async fn controller_reports_the_tv_policy_and_blocks_files_before_opening_them()
             response: ControlResponse::Ack
         }
     ));
+}
+
+#[cfg(not(target_os = "android"))]
+#[tokio::test]
+async fn controller_retries_interrupted_tv_queries_without_replaying_actions() {
+    use deskmesh_protocol::{IpcRequest, IpcResponse};
+    use deskmesh_transport::ControlSession;
+    use parking_lot::Mutex;
+
+    #[derive(Default)]
+    struct InterruptedUi {
+        disconnect: Mutex<Option<ControlSession>>,
+        calls: AtomicUsize,
+    }
+
+    impl AndroidUi for InterruptedUi {
+        fn dispatch(&self, _: ControlRequest) -> Result<ControlResponse, String> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            // The TV has received the request, but the reply will never arrive.
+            if let Some(session) = self.disconnect.lock().take() {
+                session.close();
+            }
+            Ok(ControlResponse::Ack)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let ui = Arc::new(InterruptedUi::default());
+    let (controller, _tv, node) = paired_tv(dir.path(), false, ui.clone()).await;
+    let android = |operation| ControlRequest::Android { operation };
+    for (request, retry) in [
+        (android(AndroidOperation::Status), true),
+        (android(AndroidOperation::Diagnostics), true),
+        (
+            android(AndroidOperation::LaunchApp {
+                package: "org.jellyfin.androidtv".into(),
+            }),
+            false,
+        ),
+        (
+            android(AndroidOperation::RestartApp {
+                package: "org.jellyfin.androidtv".into(),
+            }),
+            false,
+        ),
+        (
+            ControlRequest::UiAction {
+                action: UiAction::Hotkey {
+                    keys: vec!["right".into()],
+                },
+            },
+            false,
+        ),
+    ] {
+        let session = controller.ensure_session(node.id.as_str()).await.unwrap();
+        *ui.disconnect.lock() = Some(session);
+        let result = controller
+            .handle_ipc(IpcRequest::ForwardControl {
+                node: node.name.clone(),
+                request,
+            })
+            .await;
+        let calls = ui.calls.swap(0, Ordering::Relaxed);
+        if retry {
+            assert_eq!(
+                result,
+                IpcResponse::Control {
+                    response: ControlResponse::Ack
+                }
+            );
+            assert_eq!(calls, 2);
+        } else {
+            assert!(matches!(result, IpcResponse::Error { code, .. } if code == "rpc_failed"));
+            assert_eq!(calls, 1);
+        }
+    }
 }

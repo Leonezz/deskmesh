@@ -576,10 +576,7 @@ impl ControllerService {
                 | IpcRequest::PullFile { .. }
         ) && self.registry.read().await.is_emergency_stopped()
         {
-            return IpcResponse::Error {
-                code: "emergency_stop".into(),
-                message: "Remote actions are suspended during emergency stop".into(),
-            };
+            return emergency_stop_error();
         }
         match req {
             IpcRequest::GetControllerStatus => {
@@ -728,38 +725,41 @@ impl ControllerService {
     }
 
     async fn forward_control(&self, node: &str, req: ControlRequest) -> IpcResponse {
-        let session = match self.ensure_session(node).await {
-            Ok(s) => s,
-            Err(err) => {
-                return IpcResponse::Error {
-                    code: "connect_failed".to_string(),
-                    message: err.to_string(),
-                };
+        let tv_query = matches!(
+            &req,
+            ControlRequest::Android {
+                operation: AndroidOperation::Status | AndroidOperation::Diagnostics,
             }
-        };
-
-        match session.request(&req).await {
-            Ok(response) => IpcResponse::Control { response },
-            Err(TransportError::Disconnected(_)) => {
-                self.evict_session(node).await;
-                match self.ensure_session(node).await {
-                    Ok(reconnected) => match reconnected.request(&req).await {
-                        Ok(response) => IpcResponse::Control { response },
-                        Err(err) => IpcResponse::Error {
-                            code: "rpc_failed".to_string(),
-                            message: err.to_string(),
-                        },
-                    },
-                    Err(err) => IpcResponse::Error {
+        );
+        let mut retried = false;
+        loop {
+            let session = match self.ensure_session(node).await {
+                Ok(session) => session,
+                Err(err) => {
+                    return IpcResponse::Error {
                         code: "connect_failed".to_string(),
                         message: err.to_string(),
-                    },
+                    };
+                }
+            };
+            if retried && self.registry.read().await.is_emergency_stopped() {
+                return emergency_stop_error();
+            }
+            match session.request(&req).await {
+                Ok(response) => return IpcResponse::Control { response },
+                // Opening the stream failed before sending the request.
+                Err(TransportError::Disconnected(_)) if !retried => self.evict_session(node).await,
+                // Replacing a running APK can drop the connection while reading a reply.
+                // Retry only TV queries, since an action may have already run.
+                Err(TransportError::Stream(_)) if !retried && tv_query && !session.is_open() => {}
+                Err(err) => {
+                    return IpcResponse::Error {
+                        code: "rpc_failed".to_string(),
+                        message: err.to_string(),
+                    };
                 }
             }
-            Err(err) => IpcResponse::Error {
-                code: "rpc_failed".to_string(),
-                message: err.to_string(),
-            },
+            retried = true;
         }
     }
 
@@ -794,6 +794,13 @@ impl ControllerService {
         let _ = poll_task.await;
         self.quic_client.close();
         res
+    }
+}
+
+fn emergency_stop_error() -> IpcResponse {
+    IpcResponse::Error {
+        code: "emergency_stop".into(),
+        message: "Remote actions are suspended during emergency stop".into(),
     }
 }
 
