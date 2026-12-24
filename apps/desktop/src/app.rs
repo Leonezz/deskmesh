@@ -6,6 +6,7 @@ use deskmesh_discovery::DEFAULT_QUIC_PORT;
 use deskmesh_protocol::{NodeId, NodeInfo, PairingCode, PermissionLevel};
 use gpui_kit::component::input::{InputEvent, InputState, OtpEvent, OtpState};
 use gpui_kit::*;
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -91,6 +92,8 @@ pub struct DeskMeshApp {
     pub stop_error: Option<String>,
     pub activity: Result<Vec<Activity>, String>,
     pub errors_only: bool,
+    /// Activity rows whose details are expanded, keyed by `Activity::key`.
+    pub expanded_activity: HashSet<u64>,
     pub show_json: bool,
     backend: Arc<DesktopBackend>,
     runtime: tokio::runtime::Runtime,
@@ -245,6 +248,7 @@ impl DeskMeshApp {
             stop_error: None,
             activity: Ok(Vec::new()),
             errors_only: false,
+            expanded_activity: HashSet::new(),
             show_json: true,
             backend,
             runtime,

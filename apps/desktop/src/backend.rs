@@ -143,13 +143,23 @@ impl DesktopSnapshot {
 /// One audit log entry as shown on the activity page. `detail` is the controller's audit
 /// summary (command line, file paths, screen size, error, ...). Typed text is never logged,
 /// only its length.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Activity {
     pub timestamp: u64,
     pub action: String,
     pub node: Option<String>,
     pub ok: bool,
     pub detail: String,
+}
+
+impl Activity {
+    /// Stable across log refreshes, so an expanded row stays expanded when new entries arrive.
+    pub fn key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut hasher);
+        hasher.finish()
+    }
 }
 
 pub const ACTIVITY_LIMIT: usize = 100;
