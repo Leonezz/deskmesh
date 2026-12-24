@@ -8,7 +8,8 @@ use deskmesh_discovery::{
 };
 use deskmesh_protocol::{
     Arch, ControlRequest, ControlResponse, DeskMeshPaths, IpcRequest, IpcResponse, NodeId,
-    NodeInfo, NodeStatus, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel, UiAction,
+    NodeInfo, NodeStatus, ObserveMode, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel,
+    UiAction,
 };
 use deskmesh_transport::{
     ControlSession, QuicClient, TransportError, default_controller_ipc_path, serve_ipc,
@@ -184,7 +185,15 @@ impl AuditContext {
                 ControlRequest::ScreenObserve { mode, max_width } => Some(Self {
                     action: "screen_observe",
                     node: Some(node.clone()),
-                    base_detail: format!("mode={mode:?} max_width={max_width:?}"),
+                    base_detail: format!(
+                        "mode={} max_width={}",
+                        match mode {
+                            ObserveMode::Image => "image",
+                            ObserveMode::Tree => "tree",
+                            ObserveMode::TreeAndImage => "tree_and_image",
+                        },
+                        max_width.map_or_else(|| "auto".to_string(), |w| w.to_string())
+                    ),
                 }),
                 ControlRequest::UiAction { action } => Some(Self {
                     action: "ui_action",
@@ -245,7 +254,7 @@ impl AuditContext {
             } => (
                 self.node,
                 format!(
-                    "{} {}x{}",
+                    "{} -> {}x{}",
                     self.base_detail, observation.width, observation.height
                 ),
             ),

@@ -88,7 +88,7 @@ impl DeskMeshApp {
             Err(err) => return content.child(notice(err.clone(), t.danger, IconName::CircleAlert)),
         };
         let mut rows = panel(cx).overflow_hidden();
-        let mut count = 0;
+        let mut count: usize = 0;
         for event in events.iter().filter(|event| !self.errors_only || !event.ok) {
             if count == 0 {
                 rows = rows.child(
@@ -100,46 +100,95 @@ impl DeskMeshApp {
                         .child(muted(lang.t("操作", "Action"), cx).flex_1())
                         .child(muted(lang.t("目标", "Target"), cx).flex_1())
                         .child(muted(lang.t("请求结果", "Request"), cx).w(px(80.)))
-                        .child(muted(lang.t("时间 (UTC)", "Time (UTC)"), cx).w(px(150.))),
+                        .child(muted(lang.t("时间 (UTC)", "Time (UTC)"), cx).w(px(150.)))
+                        .child(div().w(px(16.))),
                 );
             }
             let (glyph, label) = event_label(&event.action, lang);
-            rows = rows.child(divider(cx)).child(
-                h_flex()
-                    .h(px(54.))
-                    .gap(px(12.))
-                    .px(px(20.))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(10.))
-                            .child(icon(glyph, 16., t.link))
-                            .child(text(label.to_string(), 14., t.foreground).truncate()),
-                    )
-                    .child(
-                        muted(
-                            event
-                                .node
-                                .clone()
-                                .unwrap_or_else(|| lang.t("主控", "Controller").into()),
-                            cx,
-                        )
-                        .min_w_0()
+            let has_detail = !event.detail.is_empty();
+            let key = event.key();
+            let expanded = has_detail && self.expanded_activity.contains(&key);
+            let row = h_flex()
+                .id(("activity-row", count))
+                .h(px(54.))
+                .gap(px(12.))
+                .px(px(20.))
+                .child(
+                    h_flex()
                         .flex_1()
-                        .truncate(),
+                        .min_w_0()
+                        .gap(px(10.))
+                        .child(icon(glyph, 16., t.link))
+                        .child(text(label.to_string(), 14., t.foreground).truncate()),
+                )
+                .child(
+                    muted(
+                        event
+                            .node
+                            .clone()
+                            .unwrap_or_else(|| lang.t("主控", "Controller").into()),
+                        cx,
                     )
-                    .child(div().w(px(80.)).child(if event.ok {
-                        status(lang.t("成功", "OK"), t.success)
-                    } else {
-                        status(lang.t("失败", "Failed"), t.danger)
-                    }))
-                    .child(
-                        mono(event_time(event.timestamp), 12., cx)
-                            .text_color(t.muted_foreground)
-                            .w(px(150.)),
-                    ),
-            );
+                    .min_w_0()
+                    .flex_1()
+                    .truncate(),
+                )
+                .child(div().w(px(80.)).child(if event.ok {
+                    status(lang.t("成功", "OK"), t.success)
+                } else {
+                    status(lang.t("失败", "Failed"), t.danger)
+                }))
+                .child(
+                    mono(event_time(event.timestamp), 12., cx)
+                        .text_color(t.muted_foreground)
+                        .w(px(150.)),
+                )
+                .child(div().w(px(16.)).when(has_detail, |cell| {
+                    cell.child(icon(
+                        if expanded {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        },
+                        16.,
+                        t.muted_foreground,
+                    ))
+                }))
+                .when(has_detail, |row| {
+                    row.cursor_pointer()
+                        .hover(|row| row.bg(t.muted))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.expanded_activity.remove(&key) {
+                                this.expanded_activity.insert(key);
+                            }
+                            cx.notify();
+                        }))
+                });
+            rows = rows.child(divider(cx)).child(row);
+            if expanded {
+                let detail: SharedString = event.detail.clone().into();
+                rows = rows.child(
+                    h_flex()
+                        .items_start()
+                        .gap(px(8.))
+                        .pl(px(46.))
+                        .pr(px(20.))
+                        .pb(px(12.))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(4.))
+                                .rounded(px(8.))
+                                .bg(t.muted)
+                                .px(px(12.))
+                                .py(px(8.))
+                                .child(muted(lang.t("详情", "Details"), cx).text_size(px(12.)))
+                                .child(mono(detail.clone(), 12., cx)),
+                        )
+                        .child(copy_button(("activity-copy", count), detail, lang)),
+                );
+            }
             count += 1;
         }
         if count == 0 {

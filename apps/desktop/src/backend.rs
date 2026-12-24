@@ -140,13 +140,26 @@ impl DesktopSnapshot {
     }
 }
 
-/// The desktop only displays metadata, never command text, file paths or typed text.
-#[derive(Debug, PartialEq, Eq)]
+/// One audit log entry as shown on the activity page. `detail` is the controller's audit
+/// summary (command line, file paths, screen size, error, ...). Typed text is never logged,
+/// only its length.
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Activity {
     pub timestamp: u64,
     pub action: String,
     pub node: Option<String>,
     pub ok: bool,
+    pub detail: String,
+}
+
+impl Activity {
+    /// Stable across log refreshes, so an expanded row stays expanded when new entries arrive.
+    pub fn key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut hasher);
+        hasher.finish()
+    }
 }
 
 pub const ACTIVITY_LIMIT: usize = 100;
@@ -163,15 +176,20 @@ fn read_activity(mut file: impl Read + Seek) -> std::io::Result<Vec<Activity>> {
         .rsplit(|byte| *byte == b'\n')
         .filter_map(|line| serde_json::from_slice::<AuditEntry>(line).ok())
         .take(ACTIVITY_LIMIT)
-        .map(|entry| Activity {
-            timestamp: entry.timestamp_unix_secs,
-            action: match (entry.action.as_str(), entry.summary.as_str()) {
-                ("set_emergency_stop", "activated") => "emergency_stop".into(),
-                ("set_emergency_stop", "cleared") => "resume_control".into(),
-                _ => entry.action,
-            },
-            node: entry.node,
-            ok: entry.ok,
+        .map(|entry| {
+            let (action, detail) = match (entry.action.as_str(), entry.summary.as_str()) {
+                // The label already says which way the stop went.
+                ("set_emergency_stop", "activated") => ("emergency_stop".into(), String::new()),
+                ("set_emergency_stop", "cleared") => ("resume_control".into(), String::new()),
+                _ => (entry.action, entry.summary),
+            };
+            Activity {
+                timestamp: entry.timestamp_unix_secs,
+                action,
+                node: entry.node,
+                ok: entry.ok,
+                detail,
+            }
         })
         .collect())
 }
@@ -664,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn activity_distinguishes_stop_from_resume_without_displaying_audit_details() {
+    fn activity_distinguishes_stop_from_resume() {
         let mut bytes = Vec::new();
         for summary in ["activated", "cleared", "other detail"] {
             let event = AuditEntry {
@@ -679,9 +697,11 @@ mod tests {
         }
         let events = read_activity(Cursor::new(bytes)).unwrap();
         assert_eq!(events[0].action, "set_emergency_stop");
+        assert_eq!(events[0].detail, "other detail");
         assert_eq!(events[1].action, "resume_control");
+        assert_eq!(events[1].detail, "");
         assert_eq!(events[2].action, "emergency_stop");
-        assert!(!format!("{events:?}").contains("other detail"));
+        assert_eq!(events[2].detail, "");
     }
 
     #[test]
@@ -693,7 +713,7 @@ mod tests {
                 action: "exec_command".into(),
                 node: Some("test".into()),
                 ok: index % 2 == 0,
-                summary: "unshown command".repeat(140),
+                summary: format!("echo {index} (exit 0)"),
             };
             serde_json::to_writer(&mut bytes, &event).unwrap();
             bytes.push(b'\n');
@@ -704,6 +724,6 @@ mod tests {
         assert_eq!(events[0].timestamp, 149);
         assert_eq!(events.last().unwrap().timestamp, 50);
         assert!(!events[0].ok);
-        assert!(!format!("{events:?}").contains("unshown command"));
+        assert_eq!(events[0].detail, "echo 149 (exit 0)");
     }
 }
