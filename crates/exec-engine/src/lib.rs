@@ -206,6 +206,11 @@ fn build_shell_command(req: &ExecRequest) -> Command {
             req.command
         );
         c.args(["-NoProfile", "-NonInteractive", "-Command", &utf8_wrapped]);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            c.creation_flags(CREATE_NO_WINDOW);
+        }
         c
     } else {
         let mut c = Command::new("sh");

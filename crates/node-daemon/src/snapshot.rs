@@ -57,6 +57,11 @@ pub trait SnapshotProvider: Send + Sync {
         let spec = self.build_command(target, snapshot)?;
         let mut cmd = Command::new(&spec.program);
         cmd.args(&spec.args);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
