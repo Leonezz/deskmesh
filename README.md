@@ -44,7 +44,10 @@ Use two computers on the same trusted network. Your **controller** runs the MCP 
 | --- | --- | --- |
 | macOS 13+ on Apple Silicon | DMG | Drag DeskMesh to Applications. The CLI is in `/Applications/DeskMesh.app/Contents/MacOS/deskmesh`. |
 | Windows x64 | MSI | Open DeskMesh from Start. Open a new terminal for the updated PATH. |
-| Debian / Ubuntu x86-64 | DEB | Install with `sudo apt install ./deskmesh_*_amd64.deb` from a directory containing one matching package. Minimal systems also need `libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0`. |
+| Debian / Ubuntu x86-64 (22.04+) | DEB | Install with `sudo apt install ./deskmesh_*_amd64.deb` from a directory containing one matching package. Runtime dependencies are declared in the package (`glibc >= 2.35`). |
+| Fedora / RHEL / openSUSE x86-64 | RPM | Install with `sudo dnf install ./deskmesh-*.x86_64.rpm` (built against Ubuntu 22.04 / `glibc >= 2.35`). |
+| Any desktop Linux x86-64 | AppImage | `chmod +x DeskMesh-*-x86_64.AppImage && ./DeskMesh-*-x86_64.AppImage` (pass `--cli` to run the bundled CLI). |
+| Headless / Alpine / older Linux x86-64 | musl CLI tarball | Static `deskmesh-<tag>-x86_64-unknown-linux-musl.tar.gz` (no glibc dependency). `install.sh` picks it automatically on musl or glibc < 2.35, or when `DESKMESH_CLI_ONLY=1`. |
 
 **Permissions matter.** Read only still permits screen observation and file retrieval. Test mode also allows commands, uploads and UI input with some command filtering. Full control removes that filtering. Only pair computers you trust, and use an isolated test account or VM for changes. Check the OS permissions on the node before using screen or input tools.
 

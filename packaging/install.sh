@@ -13,7 +13,31 @@ case "$OS/$ARCH" in
     TARGET="aarch64-apple-darwin"
     ;;
   Linux/x86_64|Linux/amd64)
-    TARGET="x86_64-unknown-linux-gnu"
+    USE_MUSL=0
+    if [ "${DESKMESH_CLI_ONLY:-0}" = "1" ] || [ "${DESKMESH_LIBC:-}" = "musl" ]; then
+      USE_MUSL=1
+    elif command -v ldd >/dev/null 2>&1; then
+      LDD_VER="$(ldd --version 2>&1 | head -n 1 || true)"
+      if printf '%s' "$LDD_VER" | grep -qi musl; then
+        USE_MUSL=1
+      else
+        GLIBC_VER="$(printf '%s' "$LDD_VER" | grep -oE '[0-9]+\.[0-9]+$' || true)"
+        if [ -n "$GLIBC_VER" ]; then
+          HIGHEST="$(printf '2.35\n%s\n' "$GLIBC_VER" | sort -V | tail -n 1)"
+          if [ "$HIGHEST" != "$GLIBC_VER" ]; then
+            echo "Detected glibc ${GLIBC_VER} (< 2.35); installing static CLI-only musl build."
+            USE_MUSL=1
+          fi
+        fi
+      fi
+    else
+      USE_MUSL=1
+    fi
+    if [ "$USE_MUSL" = "1" ]; then
+      TARGET="x86_64-unknown-linux-musl"
+    else
+      TARGET="x86_64-unknown-linux-gnu"
+    fi
     ;;
   *)
     echo "Unsupported platform: $OS/$ARCH" >&2
@@ -52,7 +76,9 @@ fi
 tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
 mkdir -p "$INSTALL_DIR"
 install -m 0755 "${TMP_DIR}/deskmesh" "${INSTALL_DIR}/deskmesh"
-install -m 0755 "${TMP_DIR}/deskmesh-desktop" "${INSTALL_DIR}/deskmesh-desktop"
+if [ -f "${TMP_DIR}/deskmesh-desktop" ]; then
+  install -m 0755 "${TMP_DIR}/deskmesh-desktop" "${INSTALL_DIR}/deskmesh-desktop"
+fi
 
 if [ "$OS" = "Darwin" ]; then
   xattr -d com.apple.quarantine "${INSTALL_DIR}/deskmesh" "${INSTALL_DIR}/deskmesh-desktop" 2>/dev/null || true

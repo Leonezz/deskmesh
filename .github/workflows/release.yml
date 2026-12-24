@@ -11,7 +11,7 @@ on:
         required: false
         type: string
       runner_mode:
-        description: "Runner selection (auto falls back to GitHub-hosted when offline)"
+        description: "macOS runner selection (auto falls back to GitHub-hosted when offline)"
         required: false
         default: auto
         type: choice
@@ -31,7 +31,6 @@ jobs:
     outputs:
       tag: ${{ steps.pick.outputs.tag }}
       macos_os: ${{ steps.pick.outputs.macos_os }}
-      linux_os: ${{ steps.pick.outputs.linux_os }}
     steps:
       - id: pick
         env:
@@ -43,11 +42,9 @@ jobs:
         run: |
           TAG="${INPUT_TAG:-$REF_NAME}"
           MAC_OS='"macos-latest"'
-          LINUX_OS='"ubuntu-latest"'
 
           if [ "$RUNNER_MODE" = "self-hosted" ]; then
             MAC_OS='["self-hosted","macOS","ARM64","local-mac"]'
-            LINUX_OS='["self-hosted","Linux","X64","local-linux"]'
           elif [ "$RUNNER_MODE" = "auto" ] && [ -n "$RUNNER_CHECK_TOKEN" ]; then
             RUNNERS_JSON="$(curl -fsSL \
               -H "Authorization: Bearer $RUNNER_CHECK_TOKEN" \
@@ -56,15 +53,93 @@ jobs:
             if printf '%s' "$RUNNERS_JSON" | jq -e '.runners[] | select(.status == "online" and (.labels | map(.name) | index("local-mac")))' >/dev/null 2>&1; then
               MAC_OS='["self-hosted","macOS","ARM64","local-mac"]'
             fi
-            if printf '%s' "$RUNNERS_JSON" | jq -e '.runners[] | select(.status == "online" and (.labels | map(.name) | index("local-linux")))' >/dev/null 2>&1; then
-              LINUX_OS='["self-hosted","Linux","X64","local-linux"]'
-            fi
           fi
 
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "macos_os=$MAC_OS" >> "$GITHUB_OUTPUT"
-          echo "linux_os=$LINUX_OS" >> "$GITHUB_OUTPUT"
-          echo "Selected tag=$TAG macOS=$MAC_OS Linux=$LINUX_OS (mode=$RUNNER_MODE)"
+          echo "Selected tag=$TAG macOS=$MAC_OS Linux=ubuntu-22.04-container (mode=$RUNNER_MODE)"
+
+  build-linux:
+    name: Build (x86_64-unknown-linux gnu + musl)
+    needs: resolve-runners
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:22.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-runners.outputs.tag }}
+
+      - name: Install Ubuntu 22.04 build, musl, RPM, AppImage, and GPUI dependencies
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            git \
+            build-essential \
+            pkg-config \
+            binutils \
+            file \
+            dpkg-dev \
+            rpm \
+            musl-tools \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libx11-dev \
+            libwayland-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            libasound2-dev
+
+      - name: Bootstrap rustup
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build glibc release binaries (deskmesh + deskmesh-desktop)
+        run: cargo build --release --target x86_64-unknown-linux-gnu -p deskmesh -p deskmesh-desktop
+
+      - name: Build static musl release CLI (deskmesh)
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo build --release --target x86_64-unknown-linux-musl -p deskmesh
+
+      - name: Verify GLIBC baseline (<= 2.35) and static musl link
+        run: |
+          chmod +x packaging/linux/check_glibc.sh
+          packaging/linux/check_glibc.sh target/x86_64-unknown-linux-gnu/release/deskmesh 2.35
+          packaging/linux/check_glibc.sh target/x86_64-unknown-linux-gnu/release/deskmesh-desktop 2.35
+          packaging/linux/check_glibc.sh target/x86_64-unknown-linux-musl/release/deskmesh static
+
+      - name: Package Linux .deb, .rpm, .AppImage, gnu tarball, and musl CLI tarball
+        env:
+          TAG: ${{ needs.resolve-runners.outputs.tag }}
+        run: |
+          chmod +x packaging/linux/package_deb.sh packaging/linux/package_rpm.sh packaging/linux/package_appimage.sh
+          packaging/linux/package_deb.sh "$TAG" target/x86_64-unknown-linux-gnu/release dist
+          packaging/linux/package_rpm.sh "$TAG" target/x86_64-unknown-linux-gnu/release dist
+          packaging/linux/package_appimage.sh "$TAG" target/x86_64-unknown-linux-gnu/release dist
+          tar -czf "dist/deskmesh-${TAG}-x86_64-unknown-linux-musl.tar.gz" -C target/x86_64-unknown-linux-musl/release deskmesh
+          ls -lh dist/
+
+      - name: Upload Linux build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-x86_64-unknown-linux
+          path: dist/*
+          if-no-files-found: error
 
   build:
     name: Build (${{ matrix.target }})
@@ -77,8 +152,6 @@ jobs:
         include:
           - os: ${{ fromJson(needs.resolve-runners.outputs.macos_os) }}
             target: aarch64-apple-darwin
-          - os: ${{ fromJson(needs.resolve-runners.outputs.linux_os) }}
-            target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     steps:
@@ -90,21 +163,6 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         if: runner.environment != 'self-hosted'
-
-      - name: Install Linux GPUI dependencies
-        if: runner.os == 'Linux' && runner.environment != 'self-hosted'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            libxcb1-dev \
-            libx11-dev \
-            libwayland-dev \
-            libvulkan-dev \
-            libfontconfig1-dev \
-            libasound2-dev \
-            pkg-config
 
       - name: Install WiX Toolset (Windows)
         if: runner.os == 'Windows'
@@ -166,12 +224,6 @@ jobs:
           fi
           rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/deskmesh-devid.p12"
 
-      - name: Package Linux .deb and OTA tarball
-        if: runner.os == 'Linux'
-        run: |
-          chmod +x packaging/linux/package_deb.sh
-          packaging/linux/package_deb.sh "${{ needs.resolve-runners.outputs.tag }}" "target/${{ matrix.target }}/release" dist
-
       - name: Package Windows .msi and OTA zip
         if: runner.os == 'Windows'
         shell: pwsh
@@ -187,7 +239,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [resolve-runners, build]
+    needs: [resolve-runners, build, build-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

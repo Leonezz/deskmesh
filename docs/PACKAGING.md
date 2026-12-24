@@ -8,7 +8,12 @@
 
 推送形如 `v0.1.1` 的 Git Tag 后，`.github/workflows/release.yml` 会自动构建并发布原生安装包、OTA 压缩包、一键安装脚本与 `SHA256SUMS.txt`：
 - **macOS (`aarch64-apple-darwin`)**：`DeskMesh-<tag>-aarch64-apple-darwin.dmg`（内含 `DeskMesh.app` 与内置 `deskmesh` CLI，配置 Secrets 后自动 Developer ID 签名 + Apple 公证 + Staple）、`deskmesh-<tag>-aarch64-apple-darwin.tar.gz`
-- **Linux (`x86_64-unknown-linux-gnu`)**：`deskmesh_<version>_amd64.deb`（含 `/usr/bin/*`、`.desktop` 菜单项、图标及 `systemd --user` 服务模板）、`deskmesh-<tag>-x86_64-unknown-linux-gnu.tar.gz`
+- **Linux (`x86_64-unknown-linux-gnu` 在 `ubuntu:22.04` 容器中构建，`glibc >= 2.35`；另附全静态 `x86_64-unknown-linux-musl` CLI)**：
+  - `deskmesh_<version>_amd64.deb`（含 `/usr/bin/*`、`.desktop` 菜单项、图标、`systemd --user` 服务模板与完整运行时依赖声明）
+  - `deskmesh-<rpm_version>-1.x86_64.rpm`（Fedora / RHEL / Rocky / openSUSE，`Requires` 使用标准 ELF soname）
+  - `DeskMesh-<tag>-x86_64.AppImage`（跨发行版便携桌面包，通过 `--cli` 调用内置 CLI）
+  - `deskmesh-<tag>-x86_64-unknown-linux-gnu.tar.gz`（完整桌面 + CLI OTA 包）
+  - `deskmesh-<tag>-x86_64-unknown-linux-musl.tar.gz`（全静态零 glibc 依赖 CLI 包；无头服务器 / Alpine / 老系统可用 `DESKMESH_CLI_ONLY=1` 或由 `install.sh` 自动回退）
 - **Windows (`x86_64-pc-windows-msvc`)**：`DeskMesh-<tag>-x86_64-pc-windows-msvc.msi`（WiX 安装包，写入系统 `PATH` 并创建开始菜单快捷方式）、`deskmesh-<tag>-x86_64-pc-windows-msvc.zip`
 - **一键脚本与校验**：`install.sh`、`install.ps1`、`SHA256SUMS.txt`
 

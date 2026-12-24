@@ -25,14 +25,20 @@ pub fn compute_file_sha256(path: &Path) -> Result<(u64, String)> {
     hash_file_sync(path).map_err(|err| anyhow::anyhow!(err))
 }
 
-/// Map `(os, arch)` to the release archive suffix emitted by `.github/workflows/release.yml`.
-pub fn asset_suffix_for_platform(os: &str, arch: &str) -> Result<&'static str> {
-    match (os, arch) {
-        ("macos", "aarch64") => Ok("aarch64-apple-darwin.tar.gz"),
-        ("linux", "x86_64") => Ok("x86_64-unknown-linux-gnu.tar.gz"),
-        ("windows", "x86_64") => Ok("x86_64-pc-windows-msvc.zip"),
+/// Map `(os, arch, is_musl)` to the release archive suffix emitted by `.github/workflows/release.yml`.
+pub fn asset_suffix_for_target(os: &str, arch: &str, is_musl: bool) -> Result<&'static str> {
+    match (os, arch, is_musl) {
+        ("macos", "aarch64", _) => Ok("aarch64-apple-darwin.tar.gz"),
+        ("linux", "x86_64", true) => Ok("x86_64-unknown-linux-musl.tar.gz"),
+        ("linux", "x86_64", false) => Ok("x86_64-unknown-linux-gnu.tar.gz"),
+        ("windows", "x86_64", _) => Ok("x86_64-pc-windows-msvc.zip"),
         _ => bail!("unsupported platform for GitHub release OTA: {os}/{arch}"),
     }
+}
+
+/// Map `(os, arch)` to the release archive suffix emitted by `.github/workflows/release.yml`.
+pub fn asset_suffix_for_platform(os: &str, arch: &str) -> Result<&'static str> {
+    asset_suffix_for_target(os, arch, cfg!(target_env = "musl"))
 }
 
 /// Return the expected archive name for a given release tag and platform.
@@ -395,8 +401,12 @@ mod tests {
             "deskmesh-v0.2.0-aarch64-apple-darwin.tar.gz"
         );
         assert_eq!(
-            asset_name_for_platform("v0.2.0", "linux", "x86_64").unwrap(),
-            "deskmesh-v0.2.0-x86_64-unknown-linux-gnu.tar.gz"
+            asset_suffix_for_target("linux", "x86_64", false).unwrap(),
+            "x86_64-unknown-linux-gnu.tar.gz"
+        );
+        assert_eq!(
+            asset_suffix_for_target("linux", "x86_64", true).unwrap(),
+            "x86_64-unknown-linux-musl.tar.gz"
         );
         assert_eq!(
             asset_name_for_platform("v0.2.0", "windows", "x86_64").unwrap(),

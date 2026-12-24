@@ -67,3 +67,66 @@ jobs:
         run: cargo clippy -p deskmesh-desktop -- -D warnings
       - name: Check deskmesh-desktop
         run: cargo check -p deskmesh-desktop
+
+  linux-compat:
+    name: Linux Compat & Packaging (Ubuntu 22.04)
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ubuntu 22.04 build, musl, RPM, AppImage, and GPUI dependencies
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            git \
+            build-essential \
+            pkg-config \
+            binutils \
+            file \
+            dpkg-dev \
+            rpm \
+            musl-tools \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libx11-dev \
+            libwayland-dev \
+            libvulkan-dev \
+            libfontconfig1-dev \
+            libasound2-dev
+      - name: Bootstrap rustup
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Syntax-check shell packaging scripts
+        run: sh -n packaging/install.sh && bash -n packaging/linux/*.sh
+      - name: Build glibc binaries (Ubuntu 22.04)
+        run: cargo build --target x86_64-unknown-linux-gnu -p deskmesh -p deskmesh-desktop
+      - name: Build static musl CLI
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo build --target x86_64-unknown-linux-musl -p deskmesh
+      - name: Verify GLIBC <= 2.35 and musl static linking
+        run: |
+          packaging/linux/check_glibc.sh target/x86_64-unknown-linux-gnu/debug/deskmesh 2.35
+          packaging/linux/check_glibc.sh target/x86_64-unknown-linux-gnu/debug/deskmesh-desktop 2.35
+          packaging/linux/check_glibc.sh target/x86_64-unknown-linux-musl/debug/deskmesh static
+      - name: Smoke-test DEB, RPM, and AppImage packaging
+        run: |
+          packaging/linux/package_deb.sh v0.0.0-ci target/x86_64-unknown-linux-gnu/debug dist-smoke
+          packaging/linux/package_rpm.sh v0.0.0-ci target/x86_64-unknown-linux-gnu/debug dist-smoke
+          packaging/linux/package_appimage.sh v0.0.0-ci target/x86_64-unknown-linux-gnu/debug dist-smoke
+          dpkg-deb --info dist-smoke/deskmesh_0.0.0-ci_amd64.deb
+          rpm -qpR dist-smoke/deskmesh-0.0.0_ci-1.x86_64.rpm
+          ls -lh dist-smoke/

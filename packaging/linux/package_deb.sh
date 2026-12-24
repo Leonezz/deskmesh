@@ -38,8 +38,8 @@ Priority: optional
 Architecture: amd64
 Maintainer: Leonezz <https://github.com/Leonezz/deskmesh>
 Homepage: https://github.com/Leonezz/deskmesh
-Depends: libc6, libgcc-s1
-Recommends: scrot, xdotool, xclip, gnome-screenshot, wl-clipboard
+Depends: libc6 (>= 2.35), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libvulkan1, libasound2t64 | libasound2
+Recommends: scrot, xdotool, xclip, gnome-screenshot, wl-clipboard, libwayland-client0
 Description: LAN-native cross-platform desktop mesh and MCP control plane
  DeskMesh lets an AI agent discover, pair with, transfer files to, execute
  commands on, and visually test GUI apps across LAN machines over QUIC/mTLS.
