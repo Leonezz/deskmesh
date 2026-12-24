@@ -239,6 +239,9 @@ mod tests {
             permission: PermissionLevel::ReadOnly,
             resolution: None,
             address: Some("127.0.0.1:48120".into()),
+            elevated: None,
+            gui_available: None,
+            shell: None,
         }
     }
 

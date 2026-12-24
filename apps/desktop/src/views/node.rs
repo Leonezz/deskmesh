@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::{DeskMeshApp, NodeAction, unix_time};
-use deskmesh_protocol::{CheckStatus, PlatformCheckItem};
+use deskmesh_protocol::{CheckFixAction, CheckStatus, PlatformCheckItem};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::prelude::FluentBuilder as _;
 
@@ -35,9 +35,9 @@ fn check_copy(item: &PlatformCheckItem, lang: Language) -> (&str, &str) {
                 return (
                     "X11 会话",
                     if ready {
-                        "已设置 DISPLAY。"
+                        "DISPLAY 与截图/键鼠依赖均已就绪。"
                     } else {
-                        "请设置 DISPLAY 后再操作桌面。"
+                        item.detail.as_str()
                     },
                 );
             }
@@ -45,10 +45,16 @@ fn check_copy(item: &PlatformCheckItem, lang: Language) -> (&str, &str) {
                 return (
                     "Wayland 授权",
                     if ready {
-                        "已保存桌面授权。"
+                        "已保存 Portal 截图授权。"
                     } else {
-                        "请通过 Portal 授权，或使用 Xorg 会话。"
+                        "尚未保存 Portal 截图授权，请点击授权或切换到 Xorg 会话。"
                     },
+                );
+            }
+            "Linux Wayland Input" => {
+                return (
+                    "Wayland 输入限制",
+                    "默认构建使用 xdotool，仅对 XWayland 窗口生效；完整输入控制建议切换 Xorg。",
                 );
             }
             "Linux Display Session" => {
@@ -69,14 +75,39 @@ fn check_copy(item: &PlatformCheckItem, lang: Language) -> (&str, &str) {
             }
             "Windows UAC / Secure Desktop" => {
                 return (
-                    "Windows 安全桌面",
-                    "遇到 UAC 提示时，请使用静默安装或独立的桌面工作进程。",
+                    "Windows 提权 / UAC",
+                    if ready {
+                        "当前已具备管理员或 SYSTEM 服务权限，可免 UAC 安装软件和修改系统目录。"
+                    } else {
+                        "当前为普通用户权限（受 UAC 限制），无法运行需管理员权限的安装包或修改系统服务。"
+                    },
+                );
+            }
+            "Background Service" => {
+                return (
+                    "后台节点服务",
+                    if ready {
+                        "已安装后台节点服务。"
+                    } else {
+                        "尚未安装为后台服务；关闭桌面应用后内嵌节点也会停止。"
+                    },
                 );
             }
             _ => {}
         }
     }
     (&item.title, &item.detail)
+}
+
+fn fix_button_label(action: CheckFixAction, lang: Language) -> &'static str {
+    match action {
+        CheckFixAction::RequestMacScreenRecording | CheckFixAction::RequestMacAccessibility => {
+            lang.t("前往授权", "Grant access")
+        }
+        CheckFixAction::AuthorizeWaylandPortal => lang.t("授权截图", "Authorize"),
+        CheckFixAction::RelaunchElevatedWindows => lang.t("以管理员重启", "Run as Admin"),
+        CheckFixAction::InstallBackgroundService => lang.t("安装后台服务", "Install service"),
+    }
 }
 
 fn tier_copy(level: PermissionLevel, lang: Language) -> (IconName, &'static str) {
@@ -479,7 +510,7 @@ impl DeskMeshApp {
             })
     }
 
-    fn health_checks(&self, cx: &App) -> Div {
+    fn health_checks(&self, cx: &Context<Self>) -> Div {
         let t = cx.theme();
         let lang = self.lang;
         let mut rows = panel(cx).px(px(20.)).pb(px(4.)).child(
@@ -490,17 +521,20 @@ impl DeskMeshApp {
             )
             .py(px(16.)),
         );
-        for item in &self.snapshot.node.health_items {
+        for (idx, item) in self.snapshot.node.health_items.iter().enumerate() {
             let (heading, description) = check_copy(item, lang);
             let (label, color) = match item.status {
                 CheckStatus::Ok => (lang.t("就绪", "Ready"), t.success),
                 CheckStatus::Warning => (lang.t("请检查", "Check"), t.warning),
                 CheckStatus::ActionRequired => (lang.t("需授权", "Action needed"), t.warning),
             };
+            let fix_action = (item.status != CheckStatus::Ok)
+                .then_some(item.fix_action)
+                .flatten();
             rows = rows.child(divider(cx)).child(
                 h_flex()
                     .items_center()
-                    .gap(px(20.))
+                    .gap(px(12.))
                     .py(px(11.))
                     .child(
                         v_flex()
@@ -510,6 +544,17 @@ impl DeskMeshApp {
                             .child(title(heading.to_string(), 14., cx))
                             .child(muted(description.to_string(), cx)),
                     )
+                    .when_some(fix_action, |row, fix| {
+                        row.child(
+                            Button::new(("health-fix", idx))
+                                .outline()
+                                .small()
+                                .label(fix_button_label(fix, lang))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.apply_health_fix(fix, cx);
+                                })),
+                        )
+                    })
                     .child(status(label, color)),
             );
         }

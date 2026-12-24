@@ -30,6 +30,7 @@ fn tool_text(name: &str, lang: Language) -> &'static str {
         "pull_file" => lang.t("取回日志和测试产物", "Retrieve logs and artifacts"),
         "exec_command" => lang.t("在目标电脑上运行命令", "Run a command on a device"),
         "process_start" => lang.t("启动后台任务或应用", "Start a background task or app"),
+        "process_list" => lang.t("列出托管的后台进程", "List managed background processes"),
         "process_poll" => lang.t("查看进程状态和输出", "Read process status and output"),
         "process_kill" => lang.t("终止托管进程", "Stop a managed process"),
         "screen_observe" => lang.t("获取截图或界面元素树", "Capture the screen or UI tree"),

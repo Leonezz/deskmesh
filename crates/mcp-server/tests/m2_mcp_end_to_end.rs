@@ -148,6 +148,14 @@ async fn mcp_end_to_end_push_exec_process_and_pull() {
         .as_str()
         .unwrap()
         .to_string();
+    assert!(parsed["response"]["pid"].as_u64().is_some());
+
+    let listed_res = mcp
+        .dispatch_tool("process_list", &obj(json!({ "node": "e2e-node" })))
+        .await;
+    assert_eq!(listed_res.is_error, Some(false));
+    let listed_text = serde_json::to_string(&listed_res.content).unwrap();
+    assert!(listed_text.contains(&pid));
 
     let kill_res = mcp
         .dispatch_tool(

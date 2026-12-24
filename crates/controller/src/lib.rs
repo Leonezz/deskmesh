@@ -213,6 +213,7 @@ impl AuditContext {
                 | ControlRequest::GetNodeInfo { .. }
                 | ControlRequest::TriggerKillSwitch
                 | ControlRequest::ResetKillSwitch
+                | ControlRequest::ProcessList
                 | ControlRequest::ProcessPoll { .. } => None,
             },
             IpcRequest::GetControllerStatus
@@ -316,6 +317,9 @@ impl ControllerService {
                 permission: PermissionLevel::TestMode,
                 resolution: None,
                 address: None,
+                elevated: None,
+                gui_available: None,
+                shell: None,
             });
         }
 
@@ -424,6 +428,9 @@ impl ControllerService {
             permission: PermissionLevel::TestMode,
             resolution: None,
             address: Some(addr.to_string()),
+            elevated: None,
+            gui_available: None,
+            shell: None,
         };
 
         self.registry.write().await.upsert_paired(info.clone());
@@ -782,6 +789,9 @@ mod tests {
             permission: PermissionLevel::TestMode,
             resolution: Some("1920x1080".to_string()),
             address: None,
+            elevated: None,
+            gui_available: None,
+            shell: None,
         });
 
         assert_eq!(registry.list_paired().len(), 1);
@@ -817,6 +827,7 @@ mod tests {
                     cwd: None,
                     timeout_secs: Some(5),
                     env: BTreeMap::new(),
+                    shell: None,
                 },
             })
             .await;

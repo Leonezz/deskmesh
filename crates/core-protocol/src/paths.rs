@@ -32,6 +32,22 @@ impl DeskMeshPaths {
         Self::data_root().join("node")
     }
 
+    /// Data directory used by a privileged system-wide Node service (`C:\ProgramData\DeskMesh\node` on Windows).
+    pub fn system_service_node_data_dir() -> PathBuf {
+        #[cfg(target_os = "windows")]
+        {
+            let root = std::env::var("ProgramData")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| r"C:\ProgramData".to_string());
+            PathBuf::from(root).join("DeskMesh").join("node")
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Self::node_data_dir()
+        }
+    }
+
     /// Default location for persisted Linux Wayland `xdg-desktop-portal` restore tokens.
     pub fn wayland_restore_token_path() -> PathBuf {
         Self::data_root().join("wayland_portal_token")

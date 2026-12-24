@@ -1,6 +1,7 @@
 use async_trait::async_trait;
-use deskmesh_protocol::PermissionLevel;
+use base64::Engine as _;
 pub use deskmesh_protocol::ProcessStatus;
+use deskmesh_protocol::{ManagedProcessInfo, PermissionLevel, ShellKind};
 use parking_lot::{Mutex, RwLock};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
@@ -10,8 +11,8 @@ use std::io::Read;
 #[cfg(windows)]
 use std::io::Write;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::io::AsyncReadExt;
@@ -50,6 +51,132 @@ pub struct ExecRequest {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub use_pty: bool,
+    #[serde(default)]
+    pub shell: ShellKind,
+    #[serde(default)]
+    pub detached: bool,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// Default shell interpreter name reported in `NodeInfo`.
+pub fn default_shell_name() -> &'static str {
+    if cfg!(windows) { "powershell" } else { "sh" }
+}
+
+/// Wrap a PowerShell script with UTF-8 encodings and suppressed CLIXML progress streams,
+/// then encode it as UTF-16LE Base64 for `powershell -EncodedCommand`.
+pub fn encode_powershell_encoded_command(script: &str) -> String {
+    let wrapped = format!(
+        "$ProgressPreference = 'SilentlyContinue'\n\
+         try {{ [Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 }} catch {{}}\n\
+         $OutputEncoding = [System.Text.Encoding]::UTF8\n\
+         $PSDefaultParameterValues['*:Encoding'] = 'utf8'\n\
+         {script}"
+    );
+    let mut utf16le = Vec::with_capacity(wrapped.len() * 2);
+    for unit in wrapped.encode_utf16() {
+        utf16le.extend_from_slice(&unit.to_le_bytes());
+    }
+    base64::engine::general_purpose::STANDARD.encode(utf16le)
+}
+
+#[cfg(unix)]
+fn probe_login_shell_path() -> Option<String> {
+    use std::process::Command as StdCommand;
+
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "/bin/sh".to_string());
+    let mut child = StdCommand::new(shell)
+        .args(["-lic", "printf '%s' \"$PATH\""])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let mut out = String::new();
+                if let Some(mut stdout) = child.stdout.take() {
+                    let _ = stdout.read_to_string(&mut out);
+                }
+                let trimmed = out.trim();
+                return (!trimmed.is_empty()).then(|| trimmed.to_string());
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => return None,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn append_unique_path_dir(parts: &mut Vec<String>, dir: &str) {
+    if !dir.is_empty() && !parts.iter().any(|existing| existing == dir) {
+        parts.push(dir.to_string());
+    }
+}
+
+/// Resolve and cache the enriched user `PATH` (crucial for macOS GUI `.app` launches).
+pub fn hydrated_path_env() -> Option<String> {
+    static CACHED: OnceLock<Option<String>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            #[cfg(unix)]
+            {
+                let current = std::env::var("PATH").unwrap_or_default();
+                let mut parts: Vec<String> = current
+                    .split(':')
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
+
+                let needs_probe = !parts.iter().any(|p| p == "/opt/homebrew/bin")
+                    || !parts.iter().any(|p| p.ends_with("/.local/bin"));
+                if needs_probe && let Some(login_path) = probe_login_shell_path() {
+                    for entry in login_path.split(':') {
+                        append_unique_path_dir(&mut parts, entry);
+                    }
+                }
+
+                let mut fallback_dirs = vec![
+                    "/opt/homebrew/bin".to_string(),
+                    "/opt/homebrew/sbin".to_string(),
+                    "/usr/local/bin".to_string(),
+                    "/usr/local/sbin".to_string(),
+                ];
+                if let Ok(home) = std::env::var("HOME")
+                    && !home.is_empty()
+                {
+                    fallback_dirs.push(format!("{home}/.local/bin"));
+                    fallback_dirs.push(format!("{home}/.cargo/bin"));
+                }
+                for dir in fallback_dirs {
+                    if std::path::Path::new(&dir).is_dir() {
+                        append_unique_path_dir(&mut parts, &dir);
+                    }
+                }
+
+                (!parts.is_empty()).then(|| parts.join(":"))
+            }
+            #[cfg(not(unix))]
+            {
+                None
+            }
+        })
+        .clone()
 }
 
 /// Output captured from a synchronous command execution.
@@ -80,7 +207,8 @@ pub enum ExecError {
 #[async_trait]
 pub trait ExecEngine: Send + Sync {
     async fn exec_sync(&self, request: ExecRequest) -> Result<ExecOutput, ExecError>;
-    async fn start(&self, request: ExecRequest) -> Result<ProcessId, ExecError>;
+    async fn start(&self, request: ExecRequest) -> Result<(ProcessId, Option<u32>), ExecError>;
+    async fn list(&self) -> Vec<ManagedProcessInfo>;
     async fn poll(
         &self,
         process_id: &ProcessId,
@@ -199,35 +327,192 @@ impl RingLogBuffer {
 }
 
 fn build_shell_command(req: &ExecRequest) -> Command {
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("powershell");
-        let utf8_wrapped = format!(
-            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {}",
-            req.command
-        );
-        c.args(["-NoProfile", "-NonInteractive", "-Command", &utf8_wrapped]);
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            c.creation_flags(CREATE_NO_WINDOW);
-        }
+    let mut cmd = if req.shell == ShellKind::Direct || !req.args.is_empty() {
+        let mut c = Command::new(&req.command);
+        c.args(&req.args);
         c
     } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", &req.command]);
-        c
+        match req.shell {
+            ShellKind::Pwsh => {
+                let encoded = encode_powershell_encoded_command(&req.command);
+                let mut c = Command::new("pwsh");
+                c.args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-OutputFormat",
+                    "Text",
+                    "-EncodedCommand",
+                    &encoded,
+                ]);
+                c
+            }
+            ShellKind::Powershell => {
+                let encoded = encode_powershell_encoded_command(&req.command);
+                let mut c = Command::new("powershell");
+                c.args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-OutputFormat",
+                    "Text",
+                    "-EncodedCommand",
+                    &encoded,
+                ]);
+                c
+            }
+            ShellKind::Cmd => {
+                let mut c = Command::new("cmd");
+                c.args(["/D", "/S", "/C", &req.command]);
+                c
+            }
+            ShellKind::Bash => {
+                let mut c = Command::new("bash");
+                c.args(["-c", &req.command]);
+                c
+            }
+            ShellKind::Sh => {
+                let mut c = Command::new("sh");
+                c.args(["-c", &req.command]);
+                c
+            }
+            ShellKind::Auto => {
+                if cfg!(windows) {
+                    let encoded = encode_powershell_encoded_command(&req.command);
+                    let mut c = Command::new("powershell");
+                    c.args([
+                        "-NoLogo",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-OutputFormat",
+                        "Text",
+                        "-EncodedCommand",
+                        &encoded,
+                    ]);
+                    c
+                } else {
+                    let mut c = Command::new("sh");
+                    c.args(["-c", &req.command]);
+                    c
+                }
+            }
+            ShellKind::Direct => unreachable!("handled above"),
+        }
     };
 
     if let Some(cwd) = &req.cwd {
         cmd.current_dir(cwd);
     }
+    if !req.env.contains_key("PATH")
+        && let Some(path) = hydrated_path_env()
+    {
+        cmd.env("PATH", path);
+    }
     for (k, v) in &req.env {
         cmd.env(k, v);
     }
-    cmd.stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+
+    #[cfg(unix)]
+    {
+        cmd.process_group(0);
+    }
+
+    if req.detached {
+        #[cfg(windows)]
+        {
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(false);
+    } else {
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+    }
     cmd
+}
+
+async fn terminate_child_tree(child: &mut Child, force: bool) {
+    #[cfg(unix)]
+    {
+        if let Some(os_pid) = child.id() {
+            let pgid = format!("-{os_pid}");
+            if force {
+                let _ = Command::new("/bin/kill")
+                    .args(["-KILL", &pgid])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+            } else {
+                let _ = Command::new("/bin/kill")
+                    .args(["-TERM", &pgid])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+                if tokio::time::timeout(Duration::from_millis(300), child.wait())
+                    .await
+                    .is_ok()
+                {
+                    return;
+                }
+                let _ = Command::new("/bin/kill")
+                    .args(["-KILL", &pgid])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+            }
+        }
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Some(os_pid) = child.id() {
+            let pid_str = os_pid.to_string();
+            let mut args = vec!["/PID", pid_str.as_str(), "/T"];
+            if force {
+                args.push("/F");
+            }
+            let _ = Command::new("taskkill")
+                .args(&args)
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+            if !force {
+                if tokio::time::timeout(Duration::from_millis(500), child.wait())
+                    .await
+                    .is_ok()
+                {
+                    return;
+                }
+                let _ = Command::new("taskkill")
+                    .args(["/PID", pid_str.as_str(), "/T", "/F"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+            }
+        }
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
 }
 
 /// Scan `buf[*scan_pos..]` for ANSI Device Status Report (`ESC[6n`) cursor-position queries,
@@ -262,17 +547,85 @@ fn run_pty_blocking(
         })
         .map_err(|err| ExecError::Failed(format!("openpty: {err}")))?;
 
-    let mut cmd = if cfg!(windows) {
-        let mut c = CommandBuilder::new("powershell");
-        c.args(["-NoProfile", "-NonInteractive", "-Command", &req.command]);
+    let mut cmd = if req.shell == ShellKind::Direct || !req.args.is_empty() {
+        let mut c = CommandBuilder::new(&req.command);
+        c.args(&req.args);
         c
     } else {
-        let mut c = CommandBuilder::new("sh");
-        c.args(["-c", &req.command]);
-        c
+        match req.shell {
+            ShellKind::Pwsh => {
+                let encoded = encode_powershell_encoded_command(&req.command);
+                let mut c = CommandBuilder::new("pwsh");
+                c.args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-OutputFormat",
+                    "Text",
+                    "-EncodedCommand",
+                    &encoded,
+                ]);
+                c
+            }
+            ShellKind::Powershell => {
+                let encoded = encode_powershell_encoded_command(&req.command);
+                let mut c = CommandBuilder::new("powershell");
+                c.args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-OutputFormat",
+                    "Text",
+                    "-EncodedCommand",
+                    &encoded,
+                ]);
+                c
+            }
+            ShellKind::Cmd => {
+                let mut c = CommandBuilder::new("cmd");
+                c.args(["/D", "/S", "/C", &req.command]);
+                c
+            }
+            ShellKind::Bash => {
+                let mut c = CommandBuilder::new("bash");
+                c.args(["-c", &req.command]);
+                c
+            }
+            ShellKind::Sh => {
+                let mut c = CommandBuilder::new("sh");
+                c.args(["-c", &req.command]);
+                c
+            }
+            ShellKind::Auto => {
+                if cfg!(windows) {
+                    let encoded = encode_powershell_encoded_command(&req.command);
+                    let mut c = CommandBuilder::new("powershell");
+                    c.args([
+                        "-NoLogo",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-OutputFormat",
+                        "Text",
+                        "-EncodedCommand",
+                        &encoded,
+                    ]);
+                    c
+                } else {
+                    let mut c = CommandBuilder::new("sh");
+                    c.args(["-c", &req.command]);
+                    c
+                }
+            }
+            ShellKind::Direct => unreachable!("handled above"),
+        }
     };
     if let Some(cwd) = &req.cwd {
         cmd.cwd(cwd);
+    }
+    if !req.env.contains_key("PATH")
+        && let Some(path) = hydrated_path_env()
+    {
+        cmd.env("PATH", path);
     }
     for (k, v) in &req.env {
         cmd.env(k, v);
@@ -353,6 +706,9 @@ fn run_pty_blocking(
 
 struct ManagedProcess {
     child: Child,
+    os_pid: Option<u32>,
+    command: String,
+    detached: bool,
     output: Arc<Mutex<RingLogBuffer>>,
     status: ProcessStatus,
     started_seq: u64,
@@ -478,7 +834,7 @@ impl ExecEngine for LocalExecEngine {
             Ok(Ok(status)) => status.code().unwrap_or(-1),
             Ok(Err(err)) => return Err(ExecError::Failed(format!("wait failed: {err}"))),
             Err(_) => {
-                let _ = child.kill().await;
+                terminate_child_tree(&mut child, true).await;
                 let _ = out_task.await;
                 let _ = err_task.await;
                 return Err(ExecError::TimedOut(timeout.as_secs()));
@@ -498,7 +854,7 @@ impl ExecEngine for LocalExecEngine {
         })
     }
 
-    async fn start(&self, request: ExecRequest) -> Result<ProcessId, ExecError> {
+    async fn start(&self, request: ExecRequest) -> Result<(ProcessId, Option<u32>), ExecError> {
         check_command_allowed(
             &request.command,
             self.current_permission(),
@@ -508,35 +864,43 @@ impl ExecEngine for LocalExecEngine {
         let mut child = build_shell_command(&request)
             .spawn()
             .map_err(|err| ExecError::Failed(format!("spawn failed: {err}")))?;
+        let os_pid = child.id();
 
         let output = Arc::new(Mutex::new(RingLogBuffer::new(self.max_process_log_bytes)));
-        if let Some(mut stdout) = child.stdout.take() {
-            let buf = output.clone();
-            tokio::spawn(async move {
-                let mut tmp = [0u8; 4096];
-                while let Ok(n) = stdout.read(&mut tmp).await {
-                    if n == 0 {
-                        break;
+        if !request.detached {
+            if let Some(mut stdout) = child.stdout.take() {
+                let buf = output.clone();
+                tokio::spawn(async move {
+                    let mut tmp = [0u8; 4096];
+                    while let Ok(n) = stdout.read(&mut tmp).await {
+                        if n == 0 {
+                            break;
+                        }
+                        buf.lock().push(&tmp[..n]);
                     }
-                    buf.lock().push(&tmp[..n]);
-                }
-            });
-        }
-        if let Some(mut stderr) = child.stderr.take() {
-            let buf = output.clone();
-            tokio::spawn(async move {
-                let mut tmp = [0u8; 4096];
-                while let Ok(n) = stderr.read(&mut tmp).await {
-                    if n == 0 {
-                        break;
+                });
+            }
+            if let Some(mut stderr) = child.stderr.take() {
+                let buf = output.clone();
+                tokio::spawn(async move {
+                    let mut tmp = [0u8; 4096];
+                    while let Ok(n) = stderr.read(&mut tmp).await {
+                        if n == 0 {
+                            break;
+                        }
+                        buf.lock().push(&tmp[..n]);
                     }
-                    buf.lock().push(&tmp[..n]);
-                }
-            });
+                });
+            }
         }
 
         let seq = self.next_id.fetch_add(1, Ordering::SeqCst);
         let pid = ProcessId(format!("proc-{seq}"));
+        let display_cmd = if request.args.is_empty() {
+            request.command.clone()
+        } else {
+            format!("{} {}", request.command, request.args.join(" "))
+        };
         let mut table = self.processes.lock().await;
         for entry in table.values_mut() {
             if matches!(entry.status, ProcessStatus::Running)
@@ -551,13 +915,38 @@ impl ExecEngine for LocalExecEngine {
             pid.0.clone(),
             ManagedProcess {
                 child,
+                os_pid,
+                command: display_cmd,
+                detached: request.detached,
                 output,
                 status: ProcessStatus::Running,
                 started_seq: seq,
             },
         );
         Self::prune_finished(&mut table);
-        Ok(pid)
+        Ok((pid, os_pid))
+    }
+
+    async fn list(&self) -> Vec<ManagedProcessInfo> {
+        let mut table = self.processes.lock().await;
+        let mut items = Vec::with_capacity(table.len());
+        for (id, entry) in table.iter_mut() {
+            if matches!(entry.status, ProcessStatus::Running)
+                && let Ok(Some(exit)) = entry.child.try_wait()
+            {
+                entry.status = ProcessStatus::Exited {
+                    code: exit.code().unwrap_or(-1),
+                };
+            }
+            items.push(ManagedProcessInfo {
+                process_id: id.clone(),
+                pid: entry.os_pid,
+                command: entry.command.clone(),
+                status: entry.status.clone(),
+                detached: entry.detached,
+            });
+        }
+        items
     }
 
     async fn poll(
@@ -593,24 +982,7 @@ impl ExecEngine for LocalExecEngine {
             return Ok(false);
         }
 
-        #[cfg(unix)]
-        if !force {
-            if let Some(os_pid) = proc_entry.child.id() {
-                let _ = Command::new("kill")
-                    .args(["-TERM", &os_pid.to_string()])
-                    .status()
-                    .await;
-                let _ =
-                    tokio::time::timeout(Duration::from_millis(200), proc_entry.child.wait()).await;
-            }
-            proc_entry.status = ProcessStatus::Killed;
-            return Ok(true);
-        }
-
-        #[cfg(not(unix))]
-        let _ = force;
-
-        let _ = proc_entry.child.kill().await;
+        terminate_child_tree(&mut proc_entry.child, force).await;
         proc_entry.status = ProcessStatus::Killed;
         Ok(true)
     }
@@ -634,6 +1006,9 @@ mod tests {
                 timeout_secs: Some(10),
                 env: BTreeMap::new(),
                 use_pty: false,
+                shell: ShellKind::Auto,
+                detached: false,
+                args: Vec::new(),
             })
             .await
             .expect("exec sync");
@@ -652,11 +1027,34 @@ mod tests {
                 timeout_secs: Some(20),
                 env: BTreeMap::new(),
                 use_pty: true,
+                shell: ShellKind::Auto,
+                detached: false,
+                args: Vec::new(),
             })
             .await
             .expect("exec pty");
         assert_eq!(out.exit_code, 0);
         assert!(out.stdout.contains("pty-ok"));
+    }
+
+    #[test]
+    fn powershell_encoded_command_roundtrips_utf16le_with_utf8_prefix() {
+        let encoded = encode_powershell_encoded_command("Write-Output '你好'");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .expect("valid base64");
+        assert_eq!(bytes.len() % 2, 0);
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let decoded = String::from_utf16(&units).expect("valid utf-16");
+        assert!(decoded.contains("$ProgressPreference = 'SilentlyContinue'"));
+        assert!(decoded.contains("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8"));
+        assert!(decoded.contains("$OutputEncoding = [System.Text.Encoding]::UTF8"));
+        assert!(decoded.contains("Write-Output '你好'"));
     }
 
     #[test]
@@ -726,6 +1124,9 @@ mod tests {
                 timeout_secs: Some(1),
                 env: BTreeMap::new(),
                 use_pty: false,
+                shell: ShellKind::Auto,
+                detached: false,
+                args: Vec::new(),
             })
             .await;
         assert!(matches!(res, Err(ExecError::TimedOut(1))));
@@ -739,16 +1140,27 @@ mod tests {
         } else {
             "echo line1; sleep 5"
         };
-        let pid = engine
+        let (pid, os_pid) = engine
             .start(ExecRequest {
                 command: cmd.to_string(),
                 cwd: None,
                 timeout_secs: None,
                 env: BTreeMap::new(),
                 use_pty: false,
+                shell: ShellKind::Auto,
+                detached: false,
+                args: Vec::new(),
             })
             .await
             .expect("start background proc");
+        assert!(os_pid.is_some());
+
+        let listed = engine.list().await;
+        assert!(
+            listed
+                .iter()
+                .any(|p| p.process_id == pid.0 && p.pid == os_pid)
+        );
 
         let mut collected = String::new();
         let mut offset = 0;
@@ -765,5 +1177,100 @@ mod tests {
         assert!(engine.kill(&pid, true).await.expect("kill"));
         let (status, _, _) = engine.poll(&pid, offset).await.expect("poll after kill");
         assert_eq!(status, ProcessStatus::Killed);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn direct_exec_and_detached_list_work() {
+        let engine = test_engine(PermissionLevel::TestMode);
+        let out = engine
+            .exec_sync(ExecRequest {
+                command: "/bin/echo".to_string(),
+                cwd: None,
+                timeout_secs: Some(5),
+                env: BTreeMap::new(),
+                use_pty: false,
+                shell: ShellKind::Direct,
+                detached: false,
+                args: vec!["direct-arg".to_string()],
+            })
+            .await
+            .expect("direct exec");
+        assert_eq!(out.exit_code, 0);
+        assert!(out.stdout.contains("direct-arg"));
+
+        let (proc_id, os_pid) = engine
+            .start(ExecRequest {
+                command: "sleep".to_string(),
+                cwd: None,
+                timeout_secs: None,
+                env: BTreeMap::new(),
+                use_pty: false,
+                shell: ShellKind::Direct,
+                detached: true,
+                args: vec!["15".to_string()],
+            })
+            .await
+            .expect("start detached");
+        assert!(os_pid.is_some());
+        let listed = engine.list().await;
+        let entry = listed
+            .iter()
+            .find(|p| p.process_id == proc_id.0)
+            .expect("detached entry in list");
+        assert!(entry.detached);
+        assert_eq!(entry.pid, os_pid);
+        assert!(engine.kill(&proc_id, true).await.expect("kill detached"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn process_kill_terminates_entire_unix_process_group() {
+        let engine = test_engine(PermissionLevel::TestMode);
+        let (proc_id, _) = engine
+            .start(ExecRequest {
+                command: "sleep 30 & echo $!; wait".to_string(),
+                cwd: None,
+                timeout_secs: None,
+                env: BTreeMap::new(),
+                use_pty: false,
+                shell: ShellKind::Sh,
+                detached: false,
+                args: Vec::new(),
+            })
+            .await
+            .expect("start shell with child");
+
+        let mut child_pid_str = String::new();
+        let mut offset = 0;
+        for _ in 0..100 {
+            let (_status, chunk, next) = engine.poll(&proc_id, offset).await.expect("poll");
+            child_pid_str.push_str(&chunk);
+            offset = next;
+            if child_pid_str.contains('\n') {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let child_pid: u32 = child_pid_str
+            .trim()
+            .parse()
+            .expect("captured child sleep pid");
+
+        assert!(engine.kill(&proc_id, true).await.expect("kill group"));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let alive = Command::new("/bin/kill")
+            .args(["-0", &child_pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(
+            !alive,
+            "sub-child pid {child_pid} must not survive process group kill"
+        );
     }
 }

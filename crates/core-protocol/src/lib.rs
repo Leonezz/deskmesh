@@ -133,6 +133,20 @@ impl NodeStatus {
     }
 }
 
+/// Shell interpreter selection for command execution and background processes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellKind {
+    #[default]
+    Auto,
+    Pwsh,
+    Powershell,
+    Cmd,
+    Sh,
+    Bash,
+    Direct,
+}
+
 /// Summary metadata describing a DeskMesh node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeInfo {
@@ -144,6 +158,12 @@ pub struct NodeInfo {
     pub permission: PermissionLevel,
     pub resolution: Option<String>,
     pub address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elevated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gui_available: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
 }
 
 /// Aggregate host measurements. CPU needs two observations, so a cold sample has no value.
@@ -336,6 +356,18 @@ pub enum ProcessStatus {
     Killed,
 }
 
+/// Snapshot describing a tracked background process managed by a Node daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagedProcessInfo {
+    pub process_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    pub command: String,
+    pub status: ProcessStatus,
+    #[serde(default)]
+    pub detached: bool,
+}
+
 /// Health check severity shown in the Node view, local IPC, and diagnostics CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -345,12 +377,25 @@ pub enum CheckStatus {
     ActionRequired,
 }
 
+/// Optional one-click remediation action offered alongside a platform health check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckFixAction {
+    RequestMacScreenRecording,
+    RequestMacAccessibility,
+    AuthorizeWaylandPortal,
+    RelaunchElevatedWindows,
+    InstallBackgroundService,
+}
+
 /// Single platform environment readiness check item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformCheckItem {
     pub title: String,
     pub detail: String,
     pub status: CheckStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_action: Option<CheckFixAction>,
 }
 
 /// Peer discovered on the LAN via mDNS or entered manually (e.g., Tailscale IP).
@@ -385,13 +430,22 @@ pub enum ControlRequest {
         timeout_secs: Option<u64>,
         #[serde(default)]
         env: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shell: Option<ShellKind>,
     },
     ProcessStart {
         command: String,
         cwd: Option<String>,
         #[serde(default)]
         env: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shell: Option<ShellKind>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        detached: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
     },
+    ProcessList,
     ProcessPoll {
         process_id: String,
         #[serde(default)]
@@ -438,6 +492,13 @@ pub enum ControlResponse {
     ProcessStarted {
         process_id: String,
         status: ProcessStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pid: Option<u32>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        detached: bool,
+    },
+    ProcessListed {
+        processes: Vec<ManagedProcessInfo>,
     },
     ProcessPolled {
         process_id: String,
@@ -614,6 +675,9 @@ mod tests {
             permission: PermissionLevel::TestMode,
             resolution: Some("1920x1080".to_string()),
             address: Some("192.168.1.42:48120".to_string()),
+            elevated: None,
+            gui_available: None,
+            shell: None,
         };
 
         let encoded = serde_json::to_string(&info).expect("serialize NodeInfo");
@@ -679,6 +743,7 @@ mod tests {
             cwd: None,
             timeout_secs: Some(30),
             env: BTreeMap::new(),
+            shell: None,
         };
         let encoded = serde_json::to_string(&req).expect("serialize request");
         let decoded: ControlRequest = serde_json::from_str(&encoded).expect("deserialize request");

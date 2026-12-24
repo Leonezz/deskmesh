@@ -1,3 +1,5 @@
+mod client;
+mod service;
 mod update;
 
 use anyhow::Result;
@@ -10,7 +12,8 @@ use deskmesh_gui::{LocalGuiEngine, check_platform_environment};
 use deskmesh_mcp::{IpcMcpBackend, core_tool_specs, serve_stdio, serve_streamable_http};
 use deskmesh_node::{NodeConfig, NodeService, run_desktop_worker};
 use deskmesh_protocol::{
-    IpcRequest, IpcResponse, NodeId, PROTOCOL_VERSION, PairingCode, PermissionLevel,
+    DeskMeshPaths, IpcRequest, IpcResponse, NodeId, PROTOCOL_VERSION, PairingCode, PermissionLevel,
+    ShellKind,
 };
 use deskmesh_transport::{
     default_controller_ipc_path, default_node_ipc_path, default_worker_ipc_path, ipc_call,
@@ -47,6 +50,9 @@ enum Command {
         no_mdns: bool,
         #[arg(long)]
         data_dir: Option<PathBuf>,
+        /// Run as a Windows Service Control Manager (SCM) host delegating GUI calls to a Desktop Worker
+        #[arg(long)]
+        service: bool,
     },
     /// Start the DeskMesh Controller daemon on the primary workstation
     Controller {
@@ -78,6 +84,70 @@ enum Command {
     },
     /// Show live Controller status (if running) or defaults and MCP tools
     Status {
+        #[arg(long)]
+        ipc: Option<String>,
+    },
+    /// Invoke a DeskMesh MCP tool once over local Controller IPC (no stdio JSON-RPC handshake needed)
+    Call {
+        /// MCP tool name (e.g. list_nodes, exec_command, push_file)
+        tool: String,
+        /// Optional JSON object arguments (defaults to "{}"; pass "-" to read from stdin)
+        args: Option<String>,
+        #[arg(long)]
+        ipc: Option<String>,
+    },
+    /// List paired DeskMesh nodes via the local Controller daemon
+    Nodes {
+        /// Print raw JSON instead of a table
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        ipc: Option<String>,
+    },
+    /// Execute a synchronous command on a paired node
+    Exec {
+        /// Target node ID or display name
+        node: String,
+        /// Optional working directory on the target node
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Optional timeout in seconds
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Optional shell interpreter
+        #[arg(long, value_enum)]
+        shell: Option<CliShell>,
+        #[arg(long)]
+        ipc: Option<String>,
+        /// Command and arguments to run (place after `--`)
+        #[arg(trailing_var_arg = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Stream a local file to a paired node over QUIC with SHA-256 verification
+    Push {
+        /// Target node ID or display name
+        node: String,
+        /// Local source file path
+        local_path: String,
+        /// Remote destination file path
+        remote_path: String,
+        /// Fail if the remote destination already exists
+        #[arg(long)]
+        no_overwrite: bool,
+        #[arg(long)]
+        ipc: Option<String>,
+    },
+    /// Stream a remote file from a paired node to local disk over QUIC
+    Pull {
+        /// Target node ID or display name
+        node: String,
+        /// Remote source file path
+        remote_path: String,
+        /// Local destination file path
+        local_path: String,
+        /// Fail if the local destination already exists
+        #[arg(long)]
+        no_overwrite: bool,
         #[arg(long)]
         ipc: Option<String>,
     },
@@ -127,7 +197,11 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum ServiceAction {
-    Install,
+    Install {
+        /// Request Windows UAC elevation if not already running as Administrator
+        #[arg(long)]
+        elevate: bool,
+    },
     Uninstall,
     Status,
 }
@@ -165,6 +239,31 @@ enum CliTransport {
     Http,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliShell {
+    Auto,
+    Pwsh,
+    Powershell,
+    Cmd,
+    Sh,
+    Bash,
+    Direct,
+}
+
+impl From<CliShell> for ShellKind {
+    fn from(value: CliShell) -> Self {
+        match value {
+            CliShell::Auto => Self::Auto,
+            CliShell::Pwsh => Self::Pwsh,
+            CliShell::Powershell => Self::Powershell,
+            CliShell::Cmd => Self::Cmd,
+            CliShell::Sh => Self::Sh,
+            CliShell::Bash => Self::Bash,
+            CliShell::Direct => Self::Direct,
+        }
+    }
+}
+
 fn spawn_ctrl_c_watcher(cancel: CancellationToken) {
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
@@ -189,6 +288,7 @@ async fn main() -> Result<()> {
             ipc,
             no_mdns,
             data_dir,
+            service,
         } => {
             let mut config = NodeConfig {
                 node_id: NodeId::new(format!("node-{name}")),
@@ -197,13 +297,21 @@ async fn main() -> Result<()> {
                 listen_port: port,
                 ipc_path: ipc.unwrap_or_else(default_node_ipc_path),
                 enable_mdns: !no_mdns,
-                ..NodeConfig::default()
+                data_dir: if service {
+                    DeskMeshPaths::system_service_node_data_dir()
+                } else {
+                    NodeConfig::default().data_dir
+                },
             };
             if let Some(dir) = data_dir {
                 config.data_dir = dir;
             }
 
             let ipc_path = config.ipc_path.clone();
+            if service {
+                service::run_windows_service_host(config, ipc_path)?;
+                return Ok(());
+            }
             let service = Arc::new(NodeService::start(config)?);
             let code = service.open_pairing_code();
             println!("DeskMesh Node v{PROTOCOL_VERSION} started");
@@ -352,6 +460,59 @@ async fn main() -> Result<()> {
                 println!("    - {:<18} [{}] {}", tool.name, rw, tool.description);
             }
         }
+        Command::Call { tool, args, ipc } => {
+            let ipc_path = ipc.unwrap_or_else(default_controller_ipc_path);
+            let code = client::run_call(&ipc_path, &tool, args.as_deref()).await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Command::Nodes { json, ipc } => {
+            let ipc_path = ipc.unwrap_or_else(default_controller_ipc_path);
+            client::run_nodes(&ipc_path, json).await?;
+        }
+        Command::Exec {
+            node,
+            cwd,
+            timeout,
+            shell,
+            ipc,
+            command,
+        } => {
+            let ipc_path = ipc.unwrap_or_else(default_controller_ipc_path);
+            let code = client::run_exec(
+                &ipc_path,
+                &node,
+                &command,
+                cwd,
+                timeout,
+                shell.map(Into::into),
+            )
+            .await?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Command::Push {
+            node,
+            local_path,
+            remote_path,
+            no_overwrite,
+            ipc,
+        } => {
+            let ipc_path = ipc.unwrap_or_else(default_controller_ipc_path);
+            client::run_push(&ipc_path, &node, &local_path, &remote_path, !no_overwrite).await?;
+        }
+        Command::Pull {
+            node,
+            remote_path,
+            local_path,
+            no_overwrite,
+            ipc,
+        } => {
+            let ipc_path = ipc.unwrap_or_else(default_controller_ipc_path);
+            client::run_pull(&ipc_path, &node, &remote_path, &local_path, !no_overwrite).await?;
+        }
         Command::Worker { ipc } => {
             let ipc_path = ipc.unwrap_or_else(default_worker_ipc_path);
             println!("DeskMesh Desktop Worker listening at {ipc_path}");
@@ -361,13 +522,11 @@ async fn main() -> Result<()> {
             run_desktop_worker(&ipc_path, cancel, gui).await?;
         }
         Command::Service { action } => match action {
-            ServiceAction::Install => {
-                println!(
-                    "Service install guide: see docs/PACKAGING.md for platform service registration (systemd --user / launchd / Windows Service + Worker)."
-                );
+            ServiceAction::Install { elevate } => {
+                service::install_service(elevate)?;
             }
             ServiceAction::Uninstall => {
-                println!("Service uninstall guide: see docs/PACKAGING.md.");
+                service::uninstall_service()?;
             }
             ServiceAction::Status => {
                 println!("Environment readiness checks:");
