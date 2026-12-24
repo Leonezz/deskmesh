@@ -213,6 +213,8 @@ pub struct DesktopBackend {
     node_ipc: String,
     embedded_controller: Mutex<Option<CancellationToken>>,
     embedded_node: Mutex<Option<(Arc<NodeService>, CancellationToken)>>,
+    #[cfg(windows)]
+    embedded_worker: Mutex<Option<CancellationToken>>,
 }
 
 impl DesktopBackend {
@@ -222,6 +224,8 @@ impl DesktopBackend {
             node_ipc: DeskMeshPaths::node_ipc_path(),
             embedded_controller: Mutex::new(None),
             embedded_node: Mutex::new(None),
+            #[cfg(windows)]
+            embedded_worker: Mutex::new(None),
         }
     }
 
@@ -337,7 +341,88 @@ impl DesktopBackend {
             node.health_items = items;
         }
 
+        #[cfg(windows)]
+        {
+            if node.running && !node.embedded {
+                self.start_worker_if_needed();
+            } else {
+                self.stop_worker();
+            }
+        }
+
         DesktopSnapshot { controller, node }
+    }
+
+    #[cfg(windows)]
+    fn start_worker_if_needed(&self) {
+        let mut guard = self.embedded_worker.lock().expect("embedded worker lock");
+        if guard.is_some() {
+            return;
+        }
+        let cancel = CancellationToken::new();
+        let worker_cancel = cancel.clone();
+        let worker_ipc = DeskMeshPaths::worker_ipc_path();
+        let gui = Arc::new(deskmesh_gui::LocalGuiEngine::new());
+        tokio::spawn(async move {
+            let _ = deskmesh_node::run_desktop_worker(&worker_ipc, worker_cancel, gui).await;
+        });
+        *guard = Some(cancel);
+    }
+
+    #[cfg(windows)]
+    fn stop_worker(&self) {
+        if let Some(cancel) = self
+            .embedded_worker
+            .lock()
+            .expect("embedded worker lock")
+            .take()
+        {
+            cancel.cancel();
+        }
+    }
+
+    /// Locate the companion `deskmesh` CLI executable beside the desktop binary or in `PATH`.
+    fn locate_cli_executable() -> std::path::PathBuf {
+        let bin_name = format!("deskmesh{}", std::env::consts::EXE_SUFFIX);
+        std::env::current_exe()
+            .ok()
+            .map(|exe| exe.with_file_name(&bin_name))
+            .filter(|path| path.is_file())
+            .unwrap_or_else(|| std::path::PathBuf::from("deskmesh"))
+    }
+
+    /// Install the platform-native background node service, stopping the embedded node first so
+    /// the QUIC port is released cleanly.
+    pub async fn install_local_service(&self) -> Result<(), String> {
+        self.stop_embedded_node();
+        let cli = Self::locate_cli_executable();
+        #[cfg(target_os = "windows")]
+        {
+            deskmesh_gui::spawn_elevated_windows(&cli, Some("service install"))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let output = tokio::process::Command::new(&cli)
+                .args(["service", "install"])
+                .output()
+                .await
+                .map_err(|err| format!("failed to run {}: {err}", cli.display()))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let msg = if !stderr.trim().is_empty() {
+                    stderr.trim()
+                } else {
+                    stdout.trim()
+                };
+                return Err(if msg.is_empty() {
+                    format!("service install failed with {}", output.status)
+                } else {
+                    msg.to_string()
+                });
+            }
+            Ok(())
+        }
     }
 
     pub async fn pair_node(&self, addr: String, code: String) -> Result<NodeInfo, String> {
@@ -510,6 +595,8 @@ impl Drop for DesktopBackend {
             cancel.cancel();
         }
         self.stop_embedded_node();
+        #[cfg(windows)]
+        self.stop_worker();
     }
 }
 

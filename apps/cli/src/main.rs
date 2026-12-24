@@ -1,4 +1,5 @@
 mod client;
+mod service;
 mod update;
 
 use anyhow::Result;
@@ -11,7 +12,8 @@ use deskmesh_gui::{LocalGuiEngine, check_platform_environment};
 use deskmesh_mcp::{IpcMcpBackend, core_tool_specs, serve_stdio, serve_streamable_http};
 use deskmesh_node::{NodeConfig, NodeService, run_desktop_worker};
 use deskmesh_protocol::{
-    IpcRequest, IpcResponse, NodeId, PROTOCOL_VERSION, PairingCode, PermissionLevel, ShellKind,
+    DeskMeshPaths, IpcRequest, IpcResponse, NodeId, PROTOCOL_VERSION, PairingCode, PermissionLevel,
+    ShellKind,
 };
 use deskmesh_transport::{
     default_controller_ipc_path, default_node_ipc_path, default_worker_ipc_path, ipc_call,
@@ -48,6 +50,9 @@ enum Command {
         no_mdns: bool,
         #[arg(long)]
         data_dir: Option<PathBuf>,
+        /// Run as a Windows Service Control Manager (SCM) host delegating GUI calls to a Desktop Worker
+        #[arg(long)]
+        service: bool,
     },
     /// Start the DeskMesh Controller daemon on the primary workstation
     Controller {
@@ -192,7 +197,11 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum ServiceAction {
-    Install,
+    Install {
+        /// Request Windows UAC elevation if not already running as Administrator
+        #[arg(long)]
+        elevate: bool,
+    },
     Uninstall,
     Status,
 }
@@ -279,6 +288,7 @@ async fn main() -> Result<()> {
             ipc,
             no_mdns,
             data_dir,
+            service,
         } => {
             let mut config = NodeConfig {
                 node_id: NodeId::new(format!("node-{name}")),
@@ -287,13 +297,21 @@ async fn main() -> Result<()> {
                 listen_port: port,
                 ipc_path: ipc.unwrap_or_else(default_node_ipc_path),
                 enable_mdns: !no_mdns,
-                ..NodeConfig::default()
+                data_dir: if service {
+                    DeskMeshPaths::system_service_node_data_dir()
+                } else {
+                    NodeConfig::default().data_dir
+                },
             };
             if let Some(dir) = data_dir {
                 config.data_dir = dir;
             }
 
             let ipc_path = config.ipc_path.clone();
+            if service {
+                service::run_windows_service_host(config, ipc_path)?;
+                return Ok(());
+            }
             let service = Arc::new(NodeService::start(config)?);
             let code = service.open_pairing_code();
             println!("DeskMesh Node v{PROTOCOL_VERSION} started");
@@ -504,13 +522,11 @@ async fn main() -> Result<()> {
             run_desktop_worker(&ipc_path, cancel, gui).await?;
         }
         Command::Service { action } => match action {
-            ServiceAction::Install => {
-                println!(
-                    "Service install guide: see docs/PACKAGING.md for platform service registration (systemd --user / launchd / Windows Service + Worker)."
-                );
+            ServiceAction::Install { elevate } => {
+                service::install_service(elevate)?;
             }
             ServiceAction::Uninstall => {
-                println!("Service uninstall guide: see docs/PACKAGING.md.");
+                service::uninstall_service()?;
             }
             ServiceAction::Status => {
                 println!("Environment readiness checks:");

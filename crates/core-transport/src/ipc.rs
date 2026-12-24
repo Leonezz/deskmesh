@@ -134,6 +134,89 @@ where
     read_frame(&mut client).await
 }
 
+#[cfg(windows)]
+fn create_named_pipe_server(
+    ipc_path: &str,
+    first_instance: bool,
+) -> Result<tokio::net::windows::named_pipe::NamedPipeServer, TransportError> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let mut opts = ServerOptions::new();
+    opts.first_pipe_instance(first_instance)
+        .reject_remote_clients(true);
+
+    let needs_cross_session_dacl =
+        ipc_path.contains("deskmesh-node") || ipc_path.contains("deskmesh-worker");
+    if !needs_cross_session_dacl {
+        return opts
+            .create(ipc_path)
+            .map_err(|err| TransportError::Bind(format!("create pipe {ipc_path}: {err}")));
+    }
+
+    // Grant full control to SYSTEM (SY) and Builtin Administrators (BA), and read/write to
+    // interactive desktop users (IU) so Session 0 service and Session 1 worker/UI can bridge.
+    #[repr(C)]
+    struct SecurityAttributes {
+        n_length: u32,
+        lp_security_descriptor: *mut c_void,
+        b_inherit_handle: i32,
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string_security_descriptor: *const u16,
+            string_sd_revision: u32,
+            security_descriptor: *mut *mut c_void,
+            security_descriptor_size: *mut u32,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    const SDDL_REVISION_1: u32 = 1;
+    let sddl: Vec<u16> = std::ffi::OsStr::new("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let mut sd: *mut c_void = std::ptr::null_mut();
+    let converted = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        )
+    };
+    if converted != 0 && !sd.is_null() {
+        let mut sa = SecurityAttributes {
+            n_length: std::mem::size_of::<SecurityAttributes>() as u32,
+            lp_security_descriptor: sd,
+            b_inherit_handle: 0,
+        };
+        let created = unsafe {
+            opts.create_with_security_attributes_raw(
+                ipc_path,
+                (&mut sa as *mut SecurityAttributes).cast::<c_void>(),
+            )
+        };
+        unsafe {
+            let _ = LocalFree(sd);
+        }
+        return created
+            .map_err(|err| TransportError::Bind(format!("create pipe {ipc_path}: {err}")));
+    }
+
+    opts.create(ipc_path)
+        .map_err(|err| TransportError::Bind(format!("create pipe {ipc_path}: {err}")))
+}
+
 /// Serve length-prefixed JSON request/response exchanges over a Windows Named Pipe until cancelled.
 #[cfg(windows)]
 pub async fn serve_ipc<Req, Resp, F, Fut>(
@@ -147,13 +230,8 @@ where
     F: Fn(Req) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Resp> + Send + 'static,
 {
-    use tokio::net::windows::named_pipe::ServerOptions;
-
     let handler = Arc::new(handler);
-    let mut server = ServerOptions::new()
-        .first_pipe_instance(true)
-        .create(ipc_path)
-        .map_err(|err| TransportError::Bind(format!("create pipe {ipc_path}: {err}")))?;
+    let mut server = create_named_pipe_server(ipc_path, true)?;
 
     loop {
         tokio::select! {
@@ -164,9 +242,7 @@ where
                 connected_res
                     .map_err(|err| TransportError::Stream(format!("accept pipe: {err}")))?;
                 let mut connected = server;
-                server = ServerOptions::new()
-                    .create(ipc_path)
-                    .map_err(|err| TransportError::Bind(format!("recreate pipe {ipc_path}: {err}")))?;
+                server = create_named_pipe_server(ipc_path, false)?;
                 let handler = handler.clone();
                 tokio::spawn(async move {
                     let Ok(req) = read_frame::<_, Req>(&mut connected).await else {

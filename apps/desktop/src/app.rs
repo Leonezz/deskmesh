@@ -3,7 +3,7 @@ use crate::monitor::{Monitor, MonitorEvent, Plan};
 use crate::preferences::{Appearance, Preferences, SaveState};
 use crate::views::apply_theme;
 use deskmesh_discovery::DEFAULT_QUIC_PORT;
-use deskmesh_protocol::{NodeId, NodeInfo, PairingCode, PermissionLevel};
+use deskmesh_protocol::{CheckFixAction, NodeId, NodeInfo, PairingCode, PermissionLevel};
 use gpui_kit::component::input::{InputEvent, InputState, OtpEvent, OtpState};
 use gpui_kit::*;
 use std::net::{IpAddr, SocketAddr};
@@ -613,6 +613,56 @@ impl DeskMeshApp {
             let _ = tx.send(BackendEvent::StopResult(result));
         });
         cx.notify();
+    }
+
+    pub fn apply_health_fix(&mut self, fix: CheckFixAction, cx: &mut Context<Self>) {
+        self.node_error = None;
+        match fix {
+            CheckFixAction::RequestMacScreenRecording => {
+                deskmesh_gui::request_macos_screen_recording_permission();
+                self.refresh();
+                cx.notify();
+            }
+            CheckFixAction::RequestMacAccessibility => {
+                deskmesh_gui::request_macos_accessibility_permission();
+                self.refresh();
+                cx.notify();
+            }
+            CheckFixAction::RelaunchElevatedWindows => {
+                match std::env::current_exe()
+                    .map_err(|err| err.to_string())
+                    .and_then(|exe| deskmesh_gui::spawn_elevated_windows(&exe, None))
+                {
+                    Ok(()) => {
+                        self.backend.stop_embedded_node();
+                        cx.quit();
+                    }
+                    Err(err) => {
+                        self.node_error = Some(err);
+                        cx.notify();
+                    }
+                }
+            }
+            CheckFixAction::AuthorizeWaylandPortal => {
+                let tx = self.event_tx.clone();
+                self.runtime.spawn(async move {
+                    let res = deskmesh_gui::authorize_wayland_portal_interactive()
+                        .await
+                        .map_err(|err| err.to_string());
+                    let _ = tx.send(BackendEvent::NodeResult(res));
+                });
+                cx.notify();
+            }
+            CheckFixAction::InstallBackgroundService => {
+                let backend = self.backend.clone();
+                let tx = self.event_tx.clone();
+                self.runtime.spawn(async move {
+                    let res = backend.install_local_service().await;
+                    let _ = tx.send(BackendEvent::NodeResult(res));
+                });
+                cx.notify();
+            }
+        }
     }
 
     pub fn node_action(&mut self, action: NodeAction, cx: &mut Context<Self>) {

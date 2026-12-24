@@ -56,15 +56,32 @@ signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 deskmesh.e
 
 ---
 
-## 3. Windows 双进程架构（解决 Session 0 与 UAC）
+## 3. 后台服务与 Windows 双进程架构
 
-在 Windows 测试机上建议拆分为两个进程：
-1. **特权服务（Session 0 / SYSTEM）**：运行 `deskmesh node --name win-test`，负责 QUIC 连接、文件流与静默安装。
-2. **桌面 Worker（活跃用户桌面 Session）**：通过计划任务在用户登录时自动启动：
-   ```powershell
-   deskmesh worker --ipc \\.\pipe\deskmesh-worker
-   ```
-两者通过 ACL 受保护的 Named Pipe 通信，避免 Session 0 黑屏与 UAC 隔离。
+可通过统一 CLI 子命令管理各平台后台节点服务：
+
+```bash
+# 安装并启动后台节点服务（Windows 需管理员权限，或加 --elevate 触发 UAC）
+deskmesh service install
+deskmesh service install --elevate  # Windows 提权安装
+
+# 卸载后台服务
+deskmesh service uninstall
+```
+
+- **Windows**：注册 `DeskMeshNode`（Session 0 / `SYSTEM` 服务，数据目录统一为 `C:\ProgramData\DeskMesh\node`，自动迁移当前用户配对身份与信任库），并配置 Named Pipe DACL（`SY`/`BA`/`IU`）与登录自启 `DeskMeshWorker`。桌面端打开时也会自动桥接为 Session 1 Worker。
+- **macOS**：安装 LaunchAgent `io.github.leonezz.deskmesh.node`（优先复用已签名的 `/Applications/DeskMesh.app/Contents/MacOS/deskmesh` 以保留 TCC 授权）。
+- **Linux**：安装并启用 `~/.config/systemd/user/deskmesh-node.service`，自动导入 `DISPLAY`/`WAYLAND_DISPLAY`/`XAUTHORITY` 等 GUI 环境变量。若需未登录保持在线，请执行 `sudo loginctl enable-linger $USER`。
+
+非 MCP 环境下的常用薄客户端命令：
+
+```bash
+deskmesh nodes
+deskmesh exec <node> -- echo hello
+deskmesh push <node> ./local.bin /tmp/remote.bin
+deskmesh pull <node> /tmp/remote.log ./remote.log
+deskmesh call list_nodes '{}'
+```
 
 ---
 

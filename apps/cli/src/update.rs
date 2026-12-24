@@ -157,6 +157,16 @@ pub fn apply_binary_update(
         }
     }
 
+    if target_bin
+        .to_string_lossy()
+        .contains(".app/Contents/MacOS/")
+    {
+        eprintln!(
+            "Warning: replacing a binary inside a signed macOS .app bundle ({}) can invalidate code signatures and TCC permissions. Prefer updating via the signed DMG.",
+            target_bin.display()
+        );
+    }
+
     let parent = target_bin
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -366,7 +376,26 @@ pub fn restart_local_service() -> Result<()> {
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_else(|| "501".to_string());
-        let label = format!("gui/{uid}/com.deskmesh.node");
+        let home = std::env::var("HOME").unwrap_or_default();
+        let canonical = "io.github.leonezz.deskmesh.node";
+        let canonical_plist =
+            PathBuf::from(&home).join(format!("Library/LaunchAgents/{canonical}.plist"));
+        let legacy_plist =
+            PathBuf::from(&home).join("Library/LaunchAgents/com.deskmesh.node.plist");
+        let selected = if canonical_plist.exists() {
+            Some(canonical)
+        } else if legacy_plist.exists() {
+            Some("com.deskmesh.node")
+        } else {
+            None
+        };
+        let Some(svc_label) = selected else {
+            println!(
+                "No DeskMesh LaunchAgent found; run `deskmesh service install` or relaunch DeskMesh.app to apply the update."
+            );
+            return Ok(());
+        };
+        let label = format!("gui/{uid}/{svc_label}");
         let status = Command::new("launchctl")
             .args(["kickstart", "-k", &label])
             .status()
@@ -379,9 +408,31 @@ pub fn restart_local_service() -> Result<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        println!(
-            "Service restart on Windows: restart the DeskMesh Node service or scheduled task manually."
-        );
+        use std::process::Command;
+
+        let installed = Command::new("sc.exe")
+            .args(["query", "DeskMeshNode"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !installed {
+            println!(
+                "Windows service 'DeskMeshNode' is not installed; restart DeskMesh.app or run `deskmesh service install --elevate`."
+            );
+            return Ok(());
+        }
+        let _ = Command::new("sc.exe")
+            .args(["stop", "DeskMeshNode"])
+            .status();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let status = Command::new("sc.exe")
+            .args(["start", "DeskMeshNode"])
+            .status()
+            .context("failed to invoke sc.exe start DeskMeshNode")?;
+        if !status.success() {
+            bail!("sc.exe start DeskMeshNode failed with status {status}");
+        }
+        println!("Restarted Windows service: DeskMeshNode");
         Ok(())
     }
 }

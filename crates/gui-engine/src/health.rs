@@ -1,5 +1,6 @@
 use deskmesh_protocol::{CheckFixAction, CheckStatus, DeskMeshPaths, PlatformCheckItem};
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::OnceLock;
 
 /// Default location for persisted Linux Wayland `xdg-desktop-portal` restore tokens.

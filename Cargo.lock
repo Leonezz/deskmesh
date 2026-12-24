@@ -1578,6 +1578,7 @@ dependencies = [
  "clap",
  "deskmesh-controller",
  "deskmesh-discovery",
+ "deskmesh-exec",
  "deskmesh-gui",
  "deskmesh-mcp",
  "deskmesh-node",
