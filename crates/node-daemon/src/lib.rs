@@ -7,7 +7,7 @@ use deskmesh_crypto::{
     generate_pairing_code, unix_now_secs,
 };
 use deskmesh_discovery::{DiscoveredPeer, DiscoveryBackend, MdnsDiscovery};
-use deskmesh_exec::{ExecEngine, ExecRequest, LocalExecEngine, ProcessId};
+use deskmesh_exec::{ExecEngine, ExecRequest, LocalExecEngine, ProcessId, default_shell_name};
 use deskmesh_gui::{GuardedGuiEngine, GuiEngine, LocalGuiEngine, check_platform_environment};
 use deskmesh_protocol::{
     Arch, ControlRequest, ControlResponse, DeskMeshPaths, NodeId, NodeInfo, NodeIpcRequest,
@@ -195,6 +195,9 @@ impl NodeRpcHandler {
             permission: self.policy.permission(),
             resolution: None,
             address: Some(self.local_addr.to_string()),
+            elevated: None,
+            gui_available: None,
+            shell: Some(default_shell_name().to_string()),
         }
     }
 }
@@ -240,6 +243,7 @@ impl NodeRequestHandler for NodeRpcHandler {
                 cwd,
                 timeout_secs,
                 env,
+                shell,
             } => match self
                 .exec
                 .exec_sync(ExecRequest {
@@ -248,6 +252,9 @@ impl NodeRequestHandler for NodeRpcHandler {
                     timeout_secs,
                     env,
                     use_pty: false,
+                    shell: shell.unwrap_or_default(),
+                    detached: false,
+                    args: Vec::new(),
                 })
                 .await
             {
@@ -262,7 +269,14 @@ impl NodeRequestHandler for NodeRpcHandler {
                     message: err.to_string(),
                 },
             },
-            ControlRequest::ProcessStart { command, cwd, env } => match self
+            ControlRequest::ProcessStart {
+                command,
+                cwd,
+                env,
+                shell,
+                detached,
+                args,
+            } => match self
                 .exec
                 .start(ExecRequest {
                     command,
@@ -270,17 +284,25 @@ impl NodeRequestHandler for NodeRpcHandler {
                     timeout_secs: None,
                     env,
                     use_pty: false,
+                    shell: shell.unwrap_or_default(),
+                    detached,
+                    args,
                 })
                 .await
             {
-                Ok(pid) => ControlResponse::ProcessStarted {
+                Ok((pid, os_pid)) => ControlResponse::ProcessStarted {
                     process_id: pid.to_string(),
                     status: deskmesh_protocol::ProcessStatus::Running,
+                    pid: os_pid,
+                    detached,
                 },
                 Err(err) => ControlResponse::Error {
                     code: "process_start_error".to_string(),
                     message: err.to_string(),
                 },
+            },
+            ControlRequest::ProcessList => ControlResponse::ProcessListed {
+                processes: self.exec.list().await,
             },
             ControlRequest::ProcessPoll {
                 process_id,
@@ -529,6 +551,9 @@ impl NodeService {
             permission: self.policy.permission(),
             resolution: None,
             address: Some(self.server.local_addr().to_string()),
+            elevated: None,
+            gui_available: None,
+            shell: Some(default_shell_name().to_string()),
         }
     }
 

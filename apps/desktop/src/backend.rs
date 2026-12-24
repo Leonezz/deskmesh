@@ -535,6 +535,9 @@ mod tests {
                 permission: PermissionLevel::ReadOnly,
                 resolution: None,
                 address: Some("127.0.0.1:48120".into()),
+                elevated: None,
+                gui_available: None,
+                shell: None,
             }
         }
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -648,6 +651,9 @@ mod tests {
             permission: PermissionLevel::TestMode,
             address: None,
             resolution: None,
+            elevated: None,
+            gui_available: None,
+            shell: None,
         };
         let mut snapshot = DesktopSnapshot::default();
         snapshot.node.info = Some(info("node-local"));

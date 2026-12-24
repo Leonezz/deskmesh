@@ -65,6 +65,9 @@ fn sample_node_info(id: &str, name: &str) -> NodeInfo {
         permission: PermissionLevel::TestMode,
         resolution: Some("1920x1080".to_string()),
         address: None,
+        elevated: None,
+        gui_available: None,
+        shell: None,
     }
 }
 
@@ -239,6 +242,7 @@ async fn concurrent_streams_do_not_head_of_line_block_kill_switch() {
                 cwd: None,
                 timeout_secs: None,
                 env: Default::default(),
+                shell: None,
             })
             .await
     });

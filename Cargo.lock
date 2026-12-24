@@ -1675,6 +1675,7 @@ name = "deskmesh-exec"
 version = "0.2.1"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "deskmesh-protocol",
  "parking_lot",
  "portable-pty",
