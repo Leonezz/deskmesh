@@ -5,7 +5,6 @@ use serde_json::Value;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
-#[cfg(unix)]
 use std::process::Command;
 use tar::Archive;
 use tempfile::NamedTempFile;
@@ -408,8 +407,6 @@ pub fn restart_local_service() -> Result<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        use std::process::Command;
-
         let installed = Command::new("sc.exe")
             .args(["query", "DeskMeshNode"])
             .status()

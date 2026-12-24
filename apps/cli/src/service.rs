@@ -433,6 +433,7 @@ pub fn run_windows_service_host(config: NodeConfig, ipc_path: String) -> Result<
     const NO_ERROR: u32 = 0;
     const ERROR_CALL_NOT_IMPLEMENTED: u32 = 120;
 
+    #[allow(dead_code)]
     #[repr(C)]
     struct ServiceStatus {
         dw_service_type: u32,
@@ -444,6 +445,7 @@ pub fn run_windows_service_host(config: NodeConfig, ipc_path: String) -> Result<
         dw_wait_hint: u32,
     }
 
+    #[allow(dead_code)]
     #[repr(C)]
     struct ServiceTableEntryW {
         lp_service_name: *const u16,

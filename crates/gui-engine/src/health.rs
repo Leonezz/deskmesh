@@ -14,10 +14,9 @@ pub fn command_in_path(bin: &str) -> bool {
         return false;
     }
     let path_var = std::env::var_os("PATH").unwrap_or_default();
-    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
-
     #[cfg(unix)]
-    {
+    let dirs: Vec<PathBuf> = {
+        let mut dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
         dirs.push(PathBuf::from("/usr/local/bin"));
         if let Ok(home) = std::env::var("HOME")
@@ -25,7 +24,10 @@ pub fn command_in_path(bin: &str) -> bool {
         {
             dirs.push(PathBuf::from(format!("{home}/.local/bin")));
         }
-    }
+        dirs
+    };
+    #[cfg(not(unix))]
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
 
     #[cfg(windows)]
     let exts: Vec<String> = {
@@ -106,7 +108,7 @@ pub fn is_current_process_elevated() -> bool {
             let ok = GetTokenInformation(
                 token,
                 TOKEN_ELEVATION_CLASS,
-                (&mut elevation as *mut TokenElevation).cast::<c_void>(),
+                std::ptr::from_mut(&mut elevation).cast::<c_void>(),
                 std::mem::size_of::<TokenElevation>() as u32,
                 &mut return_len,
             );
@@ -143,6 +145,7 @@ pub fn is_windows_service_running(name: &str) -> bool {
     const SERVICE_QUERY_STATUS: u32 = 0x0004;
     const SERVICE_RUNNING: u32 = 4;
 
+    #[allow(dead_code)]
     #[repr(C)]
     #[derive(Default)]
     struct ServiceStatus {

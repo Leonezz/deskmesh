@@ -157,6 +157,7 @@ fn create_named_pipe_server(
 
     // Grant full control to SYSTEM (SY) and Builtin Administrators (BA), and read/write to
     // interactive desktop users (IU) so Session 0 service and Session 1 worker/UI can bridge.
+    #[allow(dead_code)]
     #[repr(C)]
     struct SecurityAttributes {
         n_length: u32,
@@ -203,7 +204,7 @@ fn create_named_pipe_server(
         let created = unsafe {
             opts.create_with_security_attributes_raw(
                 ipc_path,
-                (&mut sa as *mut SecurityAttributes).cast::<c_void>(),
+                std::ptr::from_mut(&mut sa).cast::<c_void>(),
             )
         };
         unsafe {

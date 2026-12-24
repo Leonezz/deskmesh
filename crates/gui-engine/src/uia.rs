@@ -119,8 +119,8 @@ pub fn collect_accessibility_elements(screen_w: u32, screen_h: u32) -> Vec<UiEle
 
         let script = r#"
 $ProgressPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 try {
+  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
   Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
   Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
   Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();' -Name 'Win32Fg' -Namespace 'DeskMesh' -ErrorAction SilentlyContinue

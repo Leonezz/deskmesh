@@ -69,8 +69,7 @@ pub fn default_shell_name() -> &'static str {
 pub fn encode_powershell_encoded_command(script: &str) -> String {
     let wrapped = format!(
         "$ProgressPreference = 'SilentlyContinue'\n\
-         [Console]::InputEncoding = [System.Text.Encoding]::UTF8\n\
-         [Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n\
+         try {{ [Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 }} catch {{}}\n\
          $OutputEncoding = [System.Text.Encoding]::UTF8\n\
          $PSDefaultParameterValues['*:Encoding'] = 'utf8'\n\
          {script}"
