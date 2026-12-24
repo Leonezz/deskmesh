@@ -8,7 +8,10 @@ use deskmesh_crypto::{
 };
 use deskmesh_discovery::{DiscoveredPeer, DiscoveryBackend, MdnsDiscovery};
 use deskmesh_exec::{ExecEngine, ExecRequest, LocalExecEngine, ProcessId, default_shell_name};
-use deskmesh_gui::{GuardedGuiEngine, GuiEngine, LocalGuiEngine, check_platform_environment};
+use deskmesh_gui::{
+    GuardedGuiEngine, GuiEngine, LocalGuiEngine, check_platform_environment,
+    is_current_process_elevated, is_gui_available, primary_display_resolution,
+};
 use deskmesh_protocol::{
     Arch, ControlRequest, ControlResponse, DeskMeshPaths, NodeId, NodeInfo, NodeIpcRequest,
     NodeIpcResponse, NodeLoad, NodeStatus, OsKind, PROTOCOL_VERSION, PairingCode, PermissionLevel,
@@ -193,10 +196,10 @@ impl NodeRpcHandler {
                 NodeStatus::Online
             },
             permission: self.policy.permission(),
-            resolution: None,
+            resolution: primary_display_resolution(),
             address: Some(self.local_addr.to_string()),
-            elevated: None,
-            gui_available: None,
+            elevated: Some(is_current_process_elevated()),
+            gui_available: Some(is_gui_available()),
             shell: Some(default_shell_name().to_string()),
         }
     }
@@ -549,10 +552,10 @@ impl NodeService {
                 NodeStatus::Online
             },
             permission: self.policy.permission(),
-            resolution: None,
+            resolution: primary_display_resolution(),
             address: Some(self.server.local_addr().to_string()),
-            elevated: None,
-            gui_available: None,
+            elevated: Some(is_current_process_elevated()),
+            gui_available: Some(is_gui_available()),
             shell: Some(default_shell_name().to_string()),
         }
     }
