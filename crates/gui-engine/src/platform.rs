@@ -1,9 +1,5 @@
 use crate::clipboard::{ClipboardTextInjector, OsClipboard};
-#[cfg(any(target_os = "macos", target_os = "windows", feature = "linux-xcap"))]
-use crate::overlay::downscale_and_encode_image;
-#[cfg(all(target_os = "linux", not(feature = "linux-xcap")))]
-use crate::overlay::downscale_and_encode_png;
-use crate::overlay::encode_base64_png;
+use crate::overlay::{downscale_and_encode_image, encode_base64_png};
 use crate::{GuiEngine, GuiError, ObserveMode, ScreenObservation, UiAction, UiElement};
 use async_trait::async_trait;
 use parking_lot::RwLock;
@@ -31,6 +27,91 @@ pub fn parse_portal_screenshot_uri(uri: &str) -> Option<String> {
         .and_then(|p| p.to_str().map(ToOwned::to_owned))
 }
 
+/// Discover active GUI session environment variables on Linux when running from a background
+/// `systemd --user` service started before graphical login.
+#[cfg(target_os = "linux")]
+pub fn discover_linux_gui_env() -> Vec<(String, String)> {
+    let mut vars = Vec::new();
+    let has_display = std::env::var_os("DISPLAY").is_some();
+    let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let runtime_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+
+    if !has_wayland && !runtime_dir.is_empty() {
+        for candidate in ["wayland-0", "wayland-1"] {
+            if std::path::Path::new(&runtime_dir).join(candidate).exists() {
+                vars.push(("WAYLAND_DISPLAY".to_string(), candidate.to_string()));
+                break;
+            }
+        }
+    }
+
+    if !has_display && std::path::Path::new("/tmp/.X11-unix/X0").exists() {
+        vars.push(("DISPLAY".to_string(), ":0".to_string()));
+    }
+
+    if std::env::var_os("XAUTHORITY").is_none()
+        && let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        let xauth = std::path::PathBuf::from(home).join(".Xauthority");
+        if xauth.exists() {
+            vars.push((
+                "XAUTHORITY".to_string(),
+                xauth.to_string_lossy().into_owned(),
+            ));
+        }
+    }
+
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() && !runtime_dir.is_empty() {
+        let bus = std::path::Path::new(&runtime_dir).join("bus");
+        if bus.exists() {
+            vars.push((
+                "DBUS_SESSION_BUS_ADDRESS".to_string(),
+                format!("unix:path={}", bus.display()),
+            ));
+        }
+    }
+
+    vars
+}
+
+/// Non-Linux stub returning an empty list.
+#[cfg(not(target_os = "linux"))]
+pub fn discover_linux_gui_env() -> Vec<(String, String)> {
+    Vec::new()
+}
+
+/// Prompt the user interactively via `xdg-desktop-portal` Screenshot and persist an authorization
+/// marker so the Wayland health check transitions to `Ok`.
+#[cfg(target_os = "linux")]
+pub async fn authorize_wayland_portal_interactive() -> Result<(), GuiError> {
+    use ashpd::desktop::screenshot::Screenshot;
+
+    let response = Screenshot::request()
+        .interactive(true)
+        .send()
+        .await
+        .map_err(|err| GuiError::Unavailable(format!("portal request failed: {err}")))?
+        .response()
+        .map_err(|err| GuiError::ActionFailed(format!("portal authorization denied: {err}")))?;
+    let local_path = parse_portal_screenshot_uri(response.uri().as_str())
+        .ok_or_else(|| GuiError::ActionFailed("portal returned invalid screenshot URI".into()))?;
+    let _ = tokio::fs::remove_file(&local_path).await;
+    crate::parsers::save_wayland_restore_token(
+        &crate::health::wayland_restore_token_path(),
+        "portal-screenshot-authorized",
+    )?;
+    Ok(())
+}
+
+/// Non-Linux stub returning an unsupported error.
+#[cfg(not(target_os = "linux"))]
+pub async fn authorize_wayland_portal_interactive() -> Result<(), GuiError> {
+    Err(GuiError::Unavailable(
+        "Wayland Portal authorization is only available on Linux".to_string(),
+    ))
+}
+
 #[cfg(target_os = "linux")]
 async fn try_capture_xdg_portal() -> Option<Vec<u8>> {
     use ashpd::desktop::screenshot::Screenshot;
@@ -45,7 +126,12 @@ async fn try_capture_xdg_portal() -> Option<Vec<u8>> {
     let local_path = parse_portal_screenshot_uri(response.uri().as_str())?;
     let bytes = tokio::fs::read(&local_path).await.ok();
     let _ = tokio::fs::remove_file(&local_path).await;
-    bytes.filter(|b| !b.is_empty())
+    let bytes = bytes.filter(|b| !b.is_empty())?;
+    let _ = crate::parsers::save_wayland_restore_token(
+        &crate::health::wayland_restore_token_path(),
+        "portal-screenshot-authorized",
+    );
+    Some(bytes)
 }
 
 #[cfg(all(target_os = "linux", not(feature = "linux-xcap")))]
@@ -56,30 +142,34 @@ fn try_capture_linux_cli(backend: &str) -> Option<Vec<u8>> {
     let tmp_path = tmp.path();
     let tmp_str = tmp_path.to_str()?;
 
-    let ok = match backend {
-        "grim" => Command::new("grim")
-            .arg(tmp_str)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false),
-        "gnome-screenshot" => Command::new("gnome-screenshot")
-            .args(["-f", tmp_str])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false),
-        "scrot" => Command::new("scrot")
-            .args(["-o", tmp_str])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false),
-        "import" => Command::new("import")
-            .args(["-window", "root", tmp_str])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false),
-        _ => false,
+    let mut cmd = match backend {
+        "grim" => {
+            let mut c = Command::new("grim");
+            c.arg(tmp_str);
+            c
+        }
+        "gnome-screenshot" => {
+            let mut c = Command::new("gnome-screenshot");
+            c.args(["-f", tmp_str]);
+            c
+        }
+        "scrot" => {
+            let mut c = Command::new("scrot");
+            c.args(["-o", tmp_str]);
+            c
+        }
+        "import" => {
+            let mut c = Command::new("import");
+            c.args(["-window", "root", tmp_str]);
+            c
+        }
+        _ => return None,
     };
+    for (k, v) in discover_linux_gui_env() {
+        cmd.env(k, v);
+    }
 
+    let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
     if !ok {
         return None;
     }
@@ -89,24 +179,7 @@ fn try_capture_linux_cli(backend: &str) -> Option<Vec<u8>> {
 
 #[cfg(all(target_os = "linux", not(feature = "linux-native-input")))]
 fn query_x11_display_geometry() -> (u32, u32) {
-    use std::process::Command;
-
-    let Ok(output) = Command::new("xdotool").arg("getdisplaygeometry").output() else {
-        return (1920, 1080);
-    };
-    if !output.status.success() {
-        return (1920, 1080);
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut parts = text.split_whitespace();
-    if let (Some(w), Some(h)) = (parts.next(), parts.next())
-        && let (Ok(width), Ok(height)) = (w.parse::<u32>(), h.parse::<u32>())
-        && width > 0
-        && height > 0
-    {
-        return (width, height);
-    }
-    (1920, 1080)
+    crate::uia::primary_screen_dimensions().unwrap_or((1920, 1080))
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", feature = "linux-xcap"))]
@@ -285,8 +358,12 @@ impl LocalGuiEngine {
 
         #[cfg(all(target_os = "linux", not(feature = "linux-native-input")))]
         {
-            let status = std::process::Command::new("xdotool")
-                .args(["key", "ctrl+v"])
+            let mut cmd = std::process::Command::new("xdotool");
+            cmd.args(["key", "ctrl+v"]);
+            for (k, v) in discover_linux_gui_env() {
+                cmd.env(k, v);
+            }
+            let status = cmd
                 .status()
                 .map_err(|err| GuiError::ActionFailed(format!("xdotool paste: {err}")))?;
             if !status.success() {
@@ -327,8 +404,12 @@ impl LocalGuiEngine {
         {
             let (w, h) = query_x11_display_geometry();
             let (px, py) = crate::parsers::normalized_to_physical(nx, ny, w, h);
-            let status = std::process::Command::new("xdotool")
-                .args(["mousemove", &px.to_string(), &py.to_string(), "click", "1"])
+            let mut cmd = std::process::Command::new("xdotool");
+            cmd.args(["mousemove", &px.to_string(), &py.to_string(), "click", "1"]);
+            for (k, v) in discover_linux_gui_env() {
+                cmd.env(k, v);
+            }
+            let status = cmd
                 .status()
                 .map_err(|err| GuiError::ActionFailed(format!("xdotool click: {err}")))?;
             if !status.success() {
@@ -360,8 +441,12 @@ impl LocalGuiEngine {
                 .map(|k| map_xdotool_key(k))
                 .collect::<Vec<_>>()
                 .join("+");
-            let status = std::process::Command::new("xdotool")
-                .args(["key", &chord])
+            let mut cmd = std::process::Command::new("xdotool");
+            cmd.args(["key", &chord]);
+            for (k, v) in discover_linux_gui_env() {
+                cmd.env(k, v);
+            }
+            let status = cmd
                 .status()
                 .map_err(|err| GuiError::ActionFailed(format!("xdotool hotkey: {err}")))?;
             if !status.success() {
@@ -416,19 +501,23 @@ impl LocalGuiEngine {
             let (w, h) = query_x11_display_geometry();
             let (fx, fy) = crate::parsers::normalized_to_physical(from_x, from_y, w, h);
             let (tx, ty) = crate::parsers::normalized_to_physical(to_x, to_y, w, h);
-            let status = std::process::Command::new("xdotool")
-                .args([
-                    "mousemove",
-                    &fx.to_string(),
-                    &fy.to_string(),
-                    "mousedown",
-                    "1",
-                    "mousemove",
-                    &tx.to_string(),
-                    &ty.to_string(),
-                    "mouseup",
-                    "1",
-                ])
+            let mut cmd = std::process::Command::new("xdotool");
+            cmd.args([
+                "mousemove",
+                &fx.to_string(),
+                &fy.to_string(),
+                "mousedown",
+                "1",
+                "mousemove",
+                &tx.to_string(),
+                &ty.to_string(),
+                "mouseup",
+                "1",
+            ]);
+            for (k, v) in discover_linux_gui_env() {
+                cmd.env(k, v);
+            }
+            let status = cmd
                 .status()
                 .map_err(|err| GuiError::ActionFailed(format!("xdotool drag: {err}")))?;
             if !status.success() {
@@ -480,36 +569,48 @@ impl GuiEngine for LocalGuiEngine {
         mode: ObserveMode,
         max_width: Option<u32>,
     ) -> Result<ScreenObservation, GuiError> {
-        let elements = Vec::new();
-        self.set_cached_elements(elements.clone());
-        let fallback_to_vision = elements.len() < 2;
-
         if matches!(mode, ObserveMode::Tree) {
+            let (width, height, elements) = tokio::task::spawn_blocking(|| {
+                let (w, h) = crate::uia::primary_screen_dimensions().unwrap_or((0, 0));
+                let elems = if w > 0 && h > 0 {
+                    crate::uia::collect_accessibility_elements(w, h)
+                } else {
+                    Vec::new()
+                };
+                (w, h, elems)
+            })
+            .await
+            .map_err(|err| GuiError::ActionFailed(format!("gui tree task join: {err}")))?;
+            self.set_cached_elements(elements.clone());
+            let fallback_to_vision = elements.len() < 2;
             return Ok(ScreenObservation {
-                width: 0,
-                height: 0,
+                width,
+                height,
                 image_base64: None,
                 elements,
                 fallback_to_vision,
             });
         }
 
-        let overlay_elems = if matches!(mode, ObserveMode::TreeAndImage) && !elements.is_empty() {
-            Some(elements.clone())
-        } else {
-            None
-        };
+        let want_tree = matches!(mode, ObserveMode::TreeAndImage);
 
         #[cfg(any(target_os = "macos", target_os = "windows", feature = "linux-xcap"))]
-        let (width, height, encoded_png) = tokio::task::spawn_blocking(move || {
+        let (width, height, encoded_png, elements) = tokio::task::spawn_blocking(move || {
             let img = capture_primary_monitor_image()?;
-            downscale_and_encode_image(img, max_width, overlay_elems.as_deref())
+            let elems = if want_tree {
+                crate::uia::collect_accessibility_elements(img.width(), img.height())
+            } else {
+                Vec::new()
+            };
+            let overlay = (!elems.is_empty()).then_some(elems.as_slice());
+            let (w, h, png) = downscale_and_encode_image(img, max_width, overlay)?;
+            Ok::<_, GuiError>((w, h, png, elems))
         })
         .await
         .map_err(|err| GuiError::ActionFailed(format!("gui observe task join: {err}")))??;
 
         #[cfg(all(target_os = "linux", not(feature = "linux-xcap")))]
-        let (width, height, encoded_png) = {
+        let (width, height, encoded_png, elements) = {
             let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
             let order = linux_capture_order(&session_type);
             let mut captured = None;
@@ -535,11 +636,23 @@ impl GuiEngine for LocalGuiEngine {
                 ))
             })?;
             tokio::task::spawn_blocking(move || {
-                downscale_and_encode_png(&raw_png, max_width, overlay_elems.as_deref())
+                let img = image::load_from_memory(&raw_png)
+                    .map_err(|err| GuiError::ActionFailed(format!("decode screenshot: {err}")))?;
+                let elems = if want_tree {
+                    crate::uia::collect_accessibility_elements(img.width(), img.height())
+                } else {
+                    Vec::new()
+                };
+                let overlay = (!elems.is_empty()).then_some(elems.as_slice());
+                let (w, h, png) = downscale_and_encode_image(img, max_width, overlay)?;
+                Ok::<_, GuiError>((w, h, png, elems))
             })
             .await
             .map_err(|err| GuiError::ActionFailed(format!("gui encode task join: {err}")))??
         };
+
+        self.set_cached_elements(elements.clone());
+        let fallback_to_vision = elements.len() < 2;
 
         Ok(ScreenObservation {
             width,

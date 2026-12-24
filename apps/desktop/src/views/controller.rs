@@ -768,6 +768,9 @@ mod tests {
             permission: PermissionLevel::ReadOnly,
             resolution: None,
             address: None,
+            elevated: None,
+            gui_available: None,
+            shell: None,
         });
         controller.discovered.push(DiscoveredPeer {
             id: NodeId::new("node-lab-3"),

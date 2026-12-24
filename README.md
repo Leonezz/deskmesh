@@ -171,7 +171,7 @@ The Rust controller discovers nearby devices with mDNS, pairs with a one-time co
 | --- | --- |
 | `list_nodes` | List paired devices |
 | `push_file`, `pull_file` | Exchange builds and test artifacts |
-| `exec_command`, `process_start`, `process_poll`, `process_kill` | Run a command or manage a process |
+| `exec_command`, `process_start`, `process_list`, `process_poll`, `process_kill` | Run a command or manage a process |
 | `screen_observe`, `ui_action` | Inspect the screen or interact with an app |
 | `android_device` | Check a TV session, launch a selected app or run TV diagnostics |
 | `rollback_snapshot` | Restore a previously configured test VM snapshot |

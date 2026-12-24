@@ -4,17 +4,23 @@ pub mod health;
 pub mod overlay;
 pub mod parsers;
 pub mod platform;
+pub mod uia;
 
 use async_trait::async_trait;
 use thiserror::Error;
 
 pub use clipboard::{ClipboardBackend, ClipboardTextInjector, OsClipboard};
 pub use deskmesh_protocol::{
-    CheckStatus, NormalizedRect, ObserveMode, PlatformCheckItem, ScreenObservation, UiAction,
-    UiElement,
+    CheckFixAction, CheckStatus, NormalizedRect, ObserveMode, PlatformCheckItem, ScreenObservation,
+    UiAction, UiElement,
 };
 pub use guard::GuardedGuiEngine;
-pub use health::{check_platform_environment, wayland_restore_token_path};
+pub use health::{
+    check_platform_environment, command_in_path, is_background_service_active,
+    is_current_process_elevated, is_gui_available, is_macos_accessibility_trusted,
+    is_windows_service_running, request_macos_accessibility_permission,
+    request_macos_screen_recording_permission, spawn_elevated_windows, wayland_restore_token_path,
+};
 pub use overlay::{
     downscale_and_encode_image, downscale_and_encode_png, draw_set_of_mark_overlay,
     encode_base64_png,
@@ -23,7 +29,10 @@ pub use parsers::{
     load_wayland_restore_token, normalized_to_physical, parse_linux_atspi_json,
     parse_windows_uia_json, save_wayland_restore_token,
 };
-pub use platform::LocalGuiEngine;
+pub use platform::{LocalGuiEngine, authorize_wayland_portal_interactive, discover_linux_gui_env};
+pub use uia::{
+    collect_accessibility_elements, primary_display_resolution, primary_screen_dimensions,
+};
 
 /// Errors produced by platform GUI observation and input backends.
 #[derive(Debug, Error)]
@@ -219,5 +228,18 @@ mod tests {
     fn platform_health_checks_return_entries() {
         let checks = check_platform_environment();
         assert!(!checks.is_empty());
+        assert!(checks.iter().any(|c| c.title == "Background Service"));
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.title == "Clipboard-Safe Text Input")
+        );
+    }
+
+    #[test]
+    fn command_in_path_finds_system_shell_and_rejects_missing_binary() {
+        let expected = if cfg!(windows) { "cmd" } else { "sh" };
+        assert!(command_in_path(expected));
+        assert!(!command_in_path("deskmesh-definitely-missing-binary-xyz"));
     }
 }

@@ -84,7 +84,7 @@ Controller / Node Daemon / Desktop Worker 与本机 GPUI 桌面端、CLI、MCP S
 
 ---
 
-## 5. 统一 MCP 工具契约（11 个核心工具）
+## 5. 统一 MCP 工具契约（12 个核心工具）
 
 由 `crates/mcp-server` 基于官方 `rmcp` SDK 暴露，支持 `stdio` 与 `streamable-http` 两种传输模式。
 
@@ -93,8 +93,9 @@ Controller / Node Daemon / Desktop Worker 与本机 GPUI 桌面端、CLI、MCP S
 | `list_nodes` | 列出所有已配对/在线测试机 | 无 | `nodes[]`（`id`, `name`, `os`, `arch`, `status`, `permission`, `resolution`） |
 | `push_file` | 从主控本地流式推送文件至目标机 | `node`, `local_path`, `remote_path`, `overwrite` | `bytes_transferred`, `sha256_hex`, `elapsed_ms` |
 | `pull_file` | 从目标机流式拉取日志/产物至主控本地 | `node`, `remote_path`, `local_path`, `overwrite` | `bytes_transferred`, `sha256_hex`, `elapsed_ms` |
-| `exec_command` | 同步执行命令（带超时与头尾截断） | `node`, `command`, `cwd?`, `timeout_secs?`, `env?` | `exit_code`, `stdout`, `stderr`, `truncated` |
-| `process_start` | 后台启动长任务或 GUI 应用 | `node`, `command`, `cwd?`, `env?` | `process_id`, `status` |
+| `exec_command` | 同步执行命令（带超时与头尾截断） | `node`, `command`, `cwd?`, `timeout_secs?`, `env?`, `shell?` | `exit_code`, `stdout`, `stderr`, `truncated` |
+| `process_start` | 后台启动长任务或 GUI 应用 | `node`, `command`, `cwd?`, `env?`, `shell?`, `detached?`, `args?` | `process_id`, `status`, `pid?`, `detached?` |
+| `process_list` | 列出桌面节点托管的进程 | `node` | `processes[]` |
 | `process_poll` | 增量读取后台进程输出与状态 | `node`, `process_id`, `since_offset?` | `status`, `output_chunk`, `next_offset`, `exit_code?` |
 | `process_kill` | 终止后台进程 | `node`, `process_id`, `force?` | `terminated` |
 | `screen_observe` | 截图并提取可交互 UI 树 | `node`, `mode` (`image` / `tree` / `tree_and_image`), `max_width?`, `image_content?` | `image_base64?`, `elements[]`（含 `id`, `role`, `label`, `rect` 和可选 `focused`, `selected`） |

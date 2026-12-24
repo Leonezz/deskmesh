@@ -146,6 +146,11 @@ impl AndroidNode {
             },
             resolution: Some(resolution),
             address: None,
+            // The node runs inside the app. The optional Shizuku service only
+            // handles specific maintenance operations and exposes no shell.
+            elevated: Some(false),
+            gui_available: Some(true),
+            shell: None,
         };
         let handler = AndroidHandler {
             info,

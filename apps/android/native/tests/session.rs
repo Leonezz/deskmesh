@@ -102,6 +102,9 @@ async fn tv_pairing_policy_and_local_session_lifetime() {
     let info = session.get_node_info().await.unwrap();
     assert_eq!(info.os, OsKind::Android);
     assert_eq!(info.permission, PermissionLevel::TestMode);
+    assert_eq!(info.gui_available, Some(true));
+    assert_eq!(info.elevated, Some(false));
+    assert!(info.shell.is_none());
     assert_eq!(
         session.request(&action).await.unwrap(),
         ControlResponse::Ack
@@ -111,9 +114,12 @@ async fn tv_pairing_policy_and_local_session_lifetime() {
         cwd: None,
         timeout_secs: None,
         env: Default::default(),
+        shell: None,
     };
-    assert!(matches!(session.request(&exec).await.unwrap(),
-        ControlResponse::Error { code, .. } if code == "unsupported"));
+    for request in [exec, ControlRequest::ProcessList] {
+        assert!(matches!(session.request(&request).await.unwrap(),
+            ControlResponse::Error { code, .. } if code == "unsupported"));
+    }
     let local = directory.path().join("source");
     std::fs::write(&local, b"not transferred").unwrap();
     let remote = directory.path().join("destination");
@@ -191,6 +197,9 @@ async fn controller_reports_the_tv_policy_and_blocks_files_before_opening_them()
     assert_eq!(node.resolution.as_deref(), Some("1920x1080"));
     assert_eq!(node.permission, PermissionLevel::ReadOnly);
     assert_eq!(node.os, OsKind::Android);
+    assert_eq!(node.gui_available, Some(true));
+    assert_eq!(node.elevated, Some(false));
+    assert!(node.shell.is_none());
 
     let push = IpcRequest::PushFile {
         node: node.name.clone(),

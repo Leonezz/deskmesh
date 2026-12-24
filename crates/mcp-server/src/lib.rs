@@ -1,6 +1,6 @@
 use deskmesh_protocol::{
     AndroidOperation, ControlRequest, ControlResponse, IpcRequest, IpcResponse, McpToolSpec,
-    ObserveMode, PROTOCOL_VERSION, UiAction,
+    ObserveMode, PROTOCOL_VERSION, ShellKind, UiAction,
 };
 use deskmesh_transport::ipc_call;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -69,8 +69,13 @@ pub fn core_tool_specs() -> Vec<McpToolSpec> {
         },
         McpToolSpec {
             name: "process_start",
-            description: "Start a long-running task or GUI application in the background and return its process ID.",
+            description: "Start a long-running task or GUI application in the background and return its process ID and OS PID.",
             read_only: false,
+        },
+        McpToolSpec {
+            name: "process_list",
+            description: "List managed background processes tracked by a target node.",
+            read_only: true,
         },
         McpToolSpec {
             name: "process_poll",
@@ -154,11 +159,38 @@ pub struct PullFileArgs {
     pub overwrite: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellKindArg {
+    #[default]
+    Auto,
+    Pwsh,
+    Powershell,
+    Cmd,
+    Sh,
+    Bash,
+    Direct,
+}
+
+impl From<ShellKindArg> for ShellKind {
+    fn from(value: ShellKindArg) -> Self {
+        match value {
+            ShellKindArg::Auto => Self::Auto,
+            ShellKindArg::Pwsh => Self::Pwsh,
+            ShellKindArg::Powershell => Self::Powershell,
+            ShellKindArg::Cmd => Self::Cmd,
+            ShellKindArg::Sh => Self::Sh,
+            ShellKindArg::Bash => Self::Bash,
+            ShellKindArg::Direct => Self::Direct,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ExecCommandArgs {
     /// Target node ID or display name.
     pub node: String,
-    /// Shell command to execute.
+    /// Shell command or executable path to execute.
     pub command: String,
     /// Optional working directory on the target node.
     #[serde(default)]
@@ -169,13 +201,16 @@ pub struct ExecCommandArgs {
     /// Optional environment variables.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Optional shell interpreter (`auto`, `pwsh`, `powershell`, `cmd`, `sh`, `bash`, or `direct`).
+    #[serde(default)]
+    pub shell: Option<ShellKindArg>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ProcessStartArgs {
     /// Target node ID or display name.
     pub node: String,
-    /// Shell command or executable to launch in the background.
+    /// Shell command or executable path to launch in the background.
     pub command: String,
     /// Optional working directory on the target node.
     #[serde(default)]
@@ -183,6 +218,21 @@ pub struct ProcessStartArgs {
     /// Optional environment variables.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Optional shell interpreter (`auto`, `pwsh`, `powershell`, `cmd`, `sh`, `bash`, or `direct`).
+    #[serde(default)]
+    pub shell: Option<ShellKindArg>,
+    /// Detach the process so it survives DeskMesh restarts (stdout/stderr discarded).
+    #[serde(default)]
+    pub detached: bool,
+    /// Optional arguments passed directly to `command` without invoking a shell.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ProcessListArgs {
+    /// Target node ID or display name.
+    pub node: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -450,6 +500,10 @@ impl DeskMeshMcpServer {
                 Ok(p) => self.process_start(p).await,
                 Err(msg) => err_result(msg),
             },
+            "process_list" => match parse(args) {
+                Ok(p) => self.process_list(p).await,
+                Err(msg) => err_result(msg),
+            },
             "process_poll" => match parse(args) {
                 Ok(p) => self.process_poll(p).await,
                 Err(msg) => err_result(msg),
@@ -533,6 +587,7 @@ impl DeskMeshMcpServer {
                 cwd: args.cwd,
                 timeout_secs: args.timeout_secs,
                 env: args.env,
+                shell: args.shell.map(Into::into),
             },
         })
         .await
@@ -540,7 +595,7 @@ impl DeskMeshMcpServer {
 
     #[tool(
         name = "process_start",
-        description = "Start a long-running task or GUI application in the background and return its process ID.",
+        description = "Start a long-running task or GUI application in the background and return its process ID and OS PID.",
         annotations(read_only_hint = false)
     )]
     async fn process_start(
@@ -553,7 +608,23 @@ impl DeskMeshMcpServer {
                 command: args.command,
                 cwd: args.cwd,
                 env: args.env,
+                shell: args.shell.map(Into::into),
+                detached: args.detached,
+                args: args.args,
             },
+        })
+        .await
+    }
+
+    #[tool(
+        name = "process_list",
+        description = "List managed background processes tracked by a target node.",
+        annotations(read_only_hint = true)
+    )]
+    async fn process_list(&self, Parameters(args): Parameters<ProcessListArgs>) -> CallToolResult {
+        self.call_backend(IpcRequest::ForwardControl {
+            node: args.node,
+            request: ControlRequest::ProcessList,
         })
         .await
     }
