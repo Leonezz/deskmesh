@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::DeskMeshApp;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use time::OffsetDateTime;
 
@@ -88,7 +89,7 @@ impl DeskMeshApp {
             Err(err) => return content.child(notice(err.clone(), t.danger, IconName::CircleAlert)),
         };
         let mut rows = panel(cx).overflow_hidden();
-        let mut count = 0;
+        let mut count: usize = 0;
         for event in events.iter().filter(|event| !self.errors_only || !event.ok) {
             if count == 0 {
                 rows = rows.child(
@@ -97,16 +98,42 @@ impl DeskMeshApp {
                         .bg(t.muted)
                         .px(px(20.))
                         .gap(px(12.))
-                        .child(muted(lang.t("操作", "Action"), cx).flex_1())
-                        .child(muted(lang.t("目标", "Target"), cx).flex_1())
+                        .child(muted(lang.t("操作与详情", "Action & details"), cx).flex_1())
+                        .child(muted(lang.t("目标", "Target"), cx).w(px(180.)))
                         .child(muted(lang.t("请求结果", "Request"), cx).w(px(80.)))
                         .child(muted(lang.t("时间 (UTC)", "Time (UTC)"), cx).w(px(150.))),
                 );
             }
             let (glyph, label) = event_label(&event.action, lang);
+            let mut summary = v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(text(label.to_string(), 14., t.foreground).truncate());
+            if !event.detail.is_empty() {
+                let detail: SharedString = event.detail.clone().into();
+                summary = summary.child(
+                    h_flex()
+                        .min_w_0()
+                        .gap(px(4.))
+                        .items_center()
+                        .child(
+                            mono(detail.clone(), 12., cx)
+                                .id(("activity-detail", count))
+                                .text_color(t.muted_foreground)
+                                .min_w_0()
+                                .truncate()
+                                .tooltip({
+                                    let detail = detail.clone();
+                                    move |window, cx| Tooltip::new(detail.clone()).build(window, cx)
+                                }),
+                        )
+                        .child(copy_button(("activity-copy", count), detail, lang)),
+                );
+            }
             rows = rows.child(divider(cx)).child(
                 h_flex()
-                    .h(px(54.))
+                    .min_h(px(54.))
+                    .py(px(8.))
                     .gap(px(12.))
                     .px(px(20.))
                     .child(
@@ -115,7 +142,7 @@ impl DeskMeshApp {
                             .min_w_0()
                             .gap(px(10.))
                             .child(icon(glyph, 16., t.link))
-                            .child(text(label.to_string(), 14., t.foreground).truncate()),
+                            .child(summary),
                     )
                     .child(
                         muted(
@@ -125,8 +152,8 @@ impl DeskMeshApp {
                                 .unwrap_or_else(|| lang.t("主控", "Controller").into()),
                             cx,
                         )
-                        .min_w_0()
-                        .flex_1()
+                        .w(px(180.))
+                        .flex_shrink_0()
                         .truncate(),
                     )
                     .child(div().w(px(80.)).child(if event.ok {
