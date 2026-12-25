@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::DeskMeshApp;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use time::OffsetDateTime;
 
@@ -51,7 +52,7 @@ impl DeskMeshApp {
     pub fn render_activity_view(&self, cx: &Context<Self>) -> Div {
         let lang = self.lang;
         let t = cx.theme();
-        let mut content = v_flex().gap(px(20.));
+        let mut content = v_flex().size_full().min_h_0().gap(px(16.));
         let filter = |errors, label: &'static str| {
             Button::new(("filter", usize::from(errors)))
                 .ghost()
@@ -71,6 +72,7 @@ impl DeskMeshApp {
             .map_or(0, |items| items.iter().filter(|event| !event.ok).count());
         content = content.child(
             h_flex()
+                .flex_shrink_0()
                 .items_center()
                 .gap(px(6.))
                 .child(filter(false, lang.t("全部请求", "All requests")))
@@ -91,22 +93,11 @@ impl DeskMeshApp {
             Ok(events) => events,
             Err(err) => return content.child(notice(err.clone(), t.danger, IconName::CircleAlert)),
         };
-        let mut rows = panel(cx).overflow_hidden();
+        let mut row_list = v_flex().w_full();
         let mut count: usize = 0;
         for event in events.iter().filter(|event| !self.errors_only || !event.ok) {
-            if count == 0 {
-                rows = rows.child(
-                    h_flex()
-                        .h(px(43.))
-                        .bg(t.muted)
-                        .px(px(20.))
-                        .gap(px(12.))
-                        .child(muted(lang.t("操作", "Action"), cx).flex_1())
-                        .child(muted(lang.t("目标", "Target"), cx).flex_1())
-                        .child(muted(lang.t("请求结果", "Request"), cx).w(px(80.)))
-                        .child(muted(lang.t("时间 (UTC)", "Time (UTC)"), cx).w(px(150.)))
-                        .child(div().w(px(16.))),
-                );
+            if count > 0 {
+                row_list = row_list.child(divider(cx));
             }
             let (glyph, label) = event_label(&event.action, lang);
             let has_detail = !event.detail.is_empty();
@@ -114,6 +105,7 @@ impl DeskMeshApp {
             let expanded = has_detail && self.expanded_activity.contains(&key);
             let row = h_flex()
                 .id(("activity-row", count))
+                .flex_shrink_0()
                 .h(px(54.))
                 .gap(px(12.))
                 .px(px(20.))
@@ -168,11 +160,12 @@ impl DeskMeshApp {
                             cx.notify();
                         }))
                 });
-            rows = rows.child(divider(cx)).child(row);
+            row_list = row_list.child(row);
             if expanded {
                 let detail: SharedString = event.detail.clone().into();
-                rows = rows.child(
+                row_list = row_list.child(
                     h_flex()
+                        .flex_shrink_0()
                         .items_start()
                         .gap(px(8.))
                         .pl(px(46.))
@@ -195,12 +188,13 @@ impl DeskMeshApp {
             }
             count += 1;
         }
-        if count == 0 {
-            rows = rows.child(
+        let table = if count == 0 {
+            panel(cx).flex_1().min_h_0().overflow_hidden().child(
                 v_flex()
+                    .flex_1()
+                    .min_h_0()
                     .items_center()
                     .justify_center()
-                    .min_h(px(275.))
                     .gap(px(9.))
                     .child(icon(
                         if self.errors_only {
@@ -234,11 +228,53 @@ impl DeskMeshApp {
                         },
                         cx,
                     )),
-            );
-        }
-        content.child(rows)
-            .child(v_flex().gap(px(5.))
-                .child(muted(lang.t("仅显示本机默认主控日志。请求成功不代表命令退出码为零。", "Default local controller log. A successful request can still have a nonzero exit code."), cx))
-                .child(mono("~/.deskmesh/controller/audit_log.jsonl", 12., cx).text_color(t.muted_foreground)))
+            )
+        } else {
+            panel(cx)
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .h(px(43.))
+                        .bg(t.muted)
+                        .px(px(20.))
+                        .gap(px(12.))
+                        .child(muted(lang.t("操作", "Action"), cx).flex_1())
+                        .child(muted(lang.t("目标", "Target"), cx).flex_1())
+                        .child(muted(lang.t("请求结果", "Request"), cx).w(px(80.)))
+                        .child(muted(lang.t("时间 (UTC)", "Time (UTC)"), cx).w(px(150.)))
+                        .child(div().w(px(16.))),
+                )
+                .child(divider(cx))
+                .child(
+                    v_flex()
+                        .id("activity-table-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_y_scrollbar()
+                        .child(row_list),
+                )
+        };
+        content
+            .child(table)
+            .child(
+                v_flex()
+                    .flex_shrink_0()
+                    .gap(px(5.))
+                    .child(muted(
+                        lang.t(
+                            "仅显示本机默认主控日志。请求成功不代表命令退出码为零。",
+                            "Default local controller log. A successful request can still have a nonzero exit code.",
+                        ),
+                        cx,
+                    ))
+                    .child(
+                        mono("~/.deskmesh/controller/audit_log.jsonl", 12., cx)
+                            .text_color(t.muted_foreground),
+                    ),
+            )
     }
 }

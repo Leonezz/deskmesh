@@ -436,26 +436,52 @@ impl Render for DeskMeshApp {
                     IconName::CircleAlert,
                 )))
             })
-            .child(
+            .child(if self.mode == AppMode::Activity {
                 v_flex()
-                    .id(("page-scroll", self.mode as usize))
+                    .id("activity-page")
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .items_center()
-                    .track_scroll(&self.page_scroll)
-                    .overflow_y_scroll()
-                    .vertical_scrollbar(&self.page_scroll)
+                    .overflow_hidden()
                     .child(
                         v_flex()
                             .w_full()
+                            .h_full()
+                            .min_h_0()
                             .max_w(px(1120. + 2. * pad))
-                            .flex_shrink_0()
                             .px(px(pad))
-                            .pb(px(32.))
+                            .pb(px(24.))
                             .child(body),
-                    ),
-            );
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(
+                        v_flex()
+                            .id(("page-scroll", self.mode as usize))
+                            .size_full()
+                            .items_center()
+                            .track_scroll(&self.page_scroll)
+                            .overflow_y_scroll()
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .max_w(px(1120. + 2. * pad))
+                                    .flex_shrink_0()
+                                    .px(px(pad))
+                                    .pb(px(32.))
+                                    .child(body),
+                            ),
+                    )
+                    .vertical_scrollbar(&self.page_scroll)
+                    .into_any_element()
+            });
         h_flex()
             .size_full()
             .items_stretch()

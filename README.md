@@ -35,7 +35,19 @@ DeskMesh connects your coding agent to paired **macOS, Windows and Linux** compu
 
 Use two computers on the same trusted network. Your **controller** runs the MCP client. A **node** is a computer you want to test on. Both roles come in the same installer.
 
-1. **Install DeskMesh on both computers.** Choose the appropriate [latest release](https://github.com/Leonezz/deskmesh/releases/latest) for each. Open DeskMesh on the controller and leave it running.
+1. **Install DeskMesh on both computers.** Run the quick-install script below, or download a package from the [latest release](https://github.com/Leonezz/deskmesh/releases/latest). Open DeskMesh on the controller and leave it running.
+
+```sh
+# macOS (Apple Silicon) or Linux (x86_64) — downloads, verifies SHA-256, and installs deskmesh + deskmesh-desktop
+curl -fsSL https://github.com/Leonezz/deskmesh/releases/latest/download/install.sh | sh
+```
+
+```powershell
+# Windows PowerShell
+irm https://github.com/Leonezz/deskmesh/releases/latest/download/install.ps1 | iex
+```
+
+*If you download `install.sh` manually in a browser or with `curl -O`, run `sh install.sh` (or `chmod +x install.sh && ./install.sh`), since HTTP downloads do not preserve the Unix execute bit.*
 2. **On the test machine**, open **Local node**. Choose **Read only** before pressing **Start node**. Keep the six-digit pairing code on that screen.
 3. **On the controller**, open **Devices → Add device**, select the nearby machine and compare its fingerprint with the one on the node. Enter the code yourself within three minutes. Click **Pair device**, then **Check status**. If discovery is unavailable, use the node's LAN address from **Show IPs** and its port (default UDP 48120).
 4. **Connect your MCP client.** Under **MCP setup**, copy the JSON entry generated for your installation. Merge the `deskmesh` entry into your client's server configuration and reload the client. Ask the agent to run the [first check](#first-check).
@@ -48,6 +60,7 @@ Use two computers on the same trusted network. Your **controller** runs the MCP 
 | Fedora / RHEL / openSUSE x86-64 | RPM | Install with `sudo dnf install ./deskmesh-*.x86_64.rpm` (built against Ubuntu 22.04 / `glibc >= 2.35`). |
 | Any desktop Linux x86-64 | AppImage | `chmod +x DeskMesh-*-x86_64.AppImage && ./DeskMesh-*-x86_64.AppImage` (pass `--cli` to run the bundled CLI). |
 | Headless / Alpine / older Linux x86-64 | musl CLI tarball | Static `deskmesh-<tag>-x86_64-unknown-linux-musl.tar.gz` (no glibc dependency). `install.sh` picks it automatically on musl or glibc < 2.35, or when `DESKMESH_CLI_ONLY=1`. |
+| Android / Android TV (ARM64, 13+) | APK | `DeskMesh-*-android-arm64-v8a.apk` — install via `adb install -r` or the in-app updater (v0.3.2+). |
 
 **Permissions matter.** Read only still permits screen observation and file retrieval. Test mode also allows commands, uploads and UI input with some command filtering. Full control removes that filtering. Only pair computers you trust, and use an isolated test account or VM for changes. Check the OS permissions on the node before using screen or input tools.
 

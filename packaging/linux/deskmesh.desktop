@@ -7,3 +7,4 @@ Icon=deskmesh
 Terminal=false
 Categories=Development;Utility;Network;
 StartupNotify=true
+StartupWMClass=deskmesh-desktop

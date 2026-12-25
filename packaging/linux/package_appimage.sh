@@ -55,6 +55,7 @@ Icon=deskmesh
 Terminal=false
 Categories=Development;Utility;Network;
 StartupNotify=true
+StartupWMClass=deskmesh-desktop
 DESKTOP
 
 install -m 0644 "$REPO_ROOT/packaging/assets/deskmesh-256.png" "$APPDIR/deskmesh.png"
