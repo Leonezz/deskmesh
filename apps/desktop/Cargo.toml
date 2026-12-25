@@ -19,15 +19,27 @@ deskmesh-protocol.workspace = true
 deskmesh-transport.workspace = true
 gpui-kit.workspace = true
 if-addrs = "0.15"
+reqwest.workspace = true
+self-replace.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sys-locale = "0.3"
+tempfile.workspace = true
 time.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
+flate2.workspace = true
+tar.workspace = true
+zip.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+flate2.workspace = true
+tar.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+zip.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }

@@ -1,6 +1,9 @@
 use crate::backend::{Activity, ActivityLog, DesktopBackend, DesktopSnapshot, EmergencyAction};
 use crate::monitor::{Monitor, MonitorEvent, Plan};
 use crate::preferences::{Appearance, Preferences, SaveState};
+use crate::updater::{
+    self, AppUpdateState, CheckOutcome, InstallKind, InstallStage, ReleaseUpdate, RestartPlan,
+};
 use crate::views::apply_theme;
 use deskmesh_discovery::DEFAULT_QUIC_PORT;
 use deskmesh_protocol::{CheckFixAction, NodeId, NodeInfo, PairingCode, PermissionLevel};
@@ -56,6 +59,12 @@ enum BackendEvent {
     NodeResult(Result<(), String>),
     StopResult(Result<(), String>),
     Activity(Result<Vec<Activity>, String>),
+    UpdateChecked {
+        silent: bool,
+        result: Result<CheckOutcome, String>,
+    },
+    UpdateProgress(InstallStage),
+    UpdateInstalled(Result<(Box<ReleaseUpdate>, RestartPlan), (Box<ReleaseUpdate>, String)>),
 }
 
 pub struct Inspection {
@@ -95,6 +104,8 @@ pub struct DeskMeshApp {
     /// Activity rows whose details are expanded, keyed by `Activity::key`.
     pub expanded_activity: HashSet<u64>,
     pub show_json: bool,
+    pub install_kind: InstallKind,
+    pub update: AppUpdateState,
     backend: Arc<DesktopBackend>,
     runtime: tokio::runtime::Runtime,
     event_tx: mpsc::UnboundedSender<BackendEvent>,
@@ -219,6 +230,22 @@ impl DeskMeshApp {
         })
         .detach();
 
+        let install_kind = updater::detect_install_kind();
+        let startup_install_kind = install_kind.clone();
+        let startup_update_tx = event_tx.clone();
+        runtime.spawn(async move {
+            let result = timeout(
+                Duration::from_secs(20),
+                updater::check_for_updates(startup_install_kind),
+            )
+            .await
+            .unwrap_or_else(|_| Err("Update check timed out".to_string()));
+            let _ = startup_update_tx.send(BackendEvent::UpdateChecked {
+                silent: true,
+                result,
+            });
+        });
+
         Self {
             mode: AppMode::Controller,
             page_scroll: ScrollHandle::new(),
@@ -250,6 +277,8 @@ impl DeskMeshApp {
             errors_only: false,
             expanded_activity: HashSet::new(),
             show_json: true,
+            install_kind,
+            update: AppUpdateState::Idle,
             backend,
             runtime,
             event_tx,
@@ -472,6 +501,51 @@ impl DeskMeshApp {
                 }
                 self.activity = result;
             }
+            BackendEvent::UpdateChecked { silent, result } => match result {
+                Ok(CheckOutcome::Available(release)) => {
+                    self.update = AppUpdateState::Available(release);
+                }
+                Ok(CheckOutcome::UpToDate { latest_version }) => {
+                    if !silent
+                        || matches!(self.update, AppUpdateState::Idle | AppUpdateState::Checking)
+                    {
+                        self.update = AppUpdateState::UpToDate {
+                            checked_version: latest_version,
+                        };
+                    }
+                }
+                Err(message) => {
+                    if !silent {
+                        self.update = AppUpdateState::Failed {
+                            release: None,
+                            message,
+                        };
+                    }
+                }
+            },
+            BackendEvent::UpdateProgress(stage) => {
+                if let AppUpdateState::Installing {
+                    stage: current_stage,
+                    ..
+                } = &mut self.update
+                {
+                    *current_stage = stage;
+                } else {
+                    return;
+                }
+            }
+            BackendEvent::UpdateInstalled(result) => match result {
+                Ok((release, plan)) => {
+                    self.restart_for_update(release, plan, cx);
+                    return;
+                }
+                Err((release, message)) => {
+                    self.update = AppUpdateState::Failed {
+                        release: Some(release),
+                        message,
+                    };
+                }
+            },
         }
         cx.notify();
     }
@@ -586,6 +660,94 @@ impl DeskMeshApp {
 
     pub fn is_emergency_stopped(&self) -> bool {
         self.snapshot.resume_action().is_some()
+    }
+
+    pub fn available_update_version(&self) -> Option<&str> {
+        match &self.update {
+            AppUpdateState::Available(release)
+            | AppUpdateState::Installing { release, .. }
+            | AppUpdateState::ReadyToRestart { release, .. }
+            | AppUpdateState::Failed {
+                release: Some(release),
+                ..
+            } => Some(release.version.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.update,
+            AppUpdateState::Checking | AppUpdateState::Installing { .. }
+        ) {
+            return;
+        }
+        self.update = AppUpdateState::Checking;
+        let install_kind = self.install_kind.clone();
+        let tx = self.event_tx.clone();
+        self.runtime.spawn(async move {
+            let result = timeout(
+                Duration::from_secs(20),
+                updater::check_for_updates(install_kind),
+            )
+            .await
+            .unwrap_or_else(|_| Err("Update check timed out".to_string()));
+            let _ = tx.send(BackendEvent::UpdateChecked {
+                silent: false,
+                result,
+            });
+        });
+        cx.notify();
+    }
+
+    pub fn start_install_update(&mut self, release: Box<ReleaseUpdate>, cx: &mut Context<Self>) {
+        if matches!(self.update, AppUpdateState::Installing { .. }) {
+            return;
+        }
+        let total = release.asset_size;
+        self.update = AppUpdateState::Installing {
+            release: release.clone(),
+            stage: InstallStage::Downloading {
+                downloaded: 0,
+                total,
+            },
+        };
+        let tx = self.event_tx.clone();
+        let tx_progress = tx.clone();
+        self.runtime.spawn(async move {
+            let res = updater::install_release_update(*release.clone(), move |stage| {
+                let _ = tx_progress.send(BackendEvent::UpdateProgress(stage));
+            })
+            .await;
+            let event = match res {
+                Ok(plan) => BackendEvent::UpdateInstalled(Ok((release, plan))),
+                Err(message) => BackendEvent::UpdateInstalled(Err((release, message))),
+            };
+            let _ = tx.send(event);
+        });
+        cx.notify();
+    }
+
+    pub fn restart_for_update(
+        &mut self,
+        release: Box<ReleaseUpdate>,
+        plan: RestartPlan,
+        cx: &mut Context<Self>,
+    ) {
+        match updater::spawn_relauncher(&plan) {
+            Ok(()) => {
+                self.backend.shutdown_all();
+                cx.quit();
+            }
+            Err(err) => {
+                self.update = AppUpdateState::ReadyToRestart {
+                    release,
+                    plan,
+                    error: Some(err),
+                };
+                cx.notify();
+            }
+        }
     }
 
     pub fn emergency_action(&mut self, action: EmergencyAction, cx: &mut Context<Self>) {

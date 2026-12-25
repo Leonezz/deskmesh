@@ -600,10 +600,7 @@ impl DesktopBackend {
             Err(err) => Err(err.to_string()),
         }
     }
-}
-
-impl Drop for DesktopBackend {
-    fn drop(&mut self) {
+    pub fn shutdown_all(&self) {
         if let Some(cancel) = self
             .embedded_controller
             .lock()
@@ -615,6 +612,12 @@ impl Drop for DesktopBackend {
         self.stop_embedded_node();
         #[cfg(windows)]
         self.stop_worker();
+    }
+}
+
+impl Drop for DesktopBackend {
+    fn drop(&mut self) {
+        self.shutdown_all();
     }
 }
 
