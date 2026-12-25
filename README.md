@@ -169,10 +169,11 @@ The Rust controller discovers nearby devices with mDNS, pairs with a one-time co
 
 | MCP tools | Purpose |
 | --- | --- |
-| `list_nodes` | List paired computers |
+| `list_nodes` | List paired devices |
 | `push_file`, `pull_file` | Exchange builds and test artifacts |
-| `exec_command`, `process_start`, `process_poll`, `process_kill` | Run a command or manage a process |
-| `screen_observe`, `ui_action` | Inspect the desktop or interact with an app |
+| `exec_command`, `process_start`, `process_list`, `process_poll`, `process_kill` | Run a command or manage a process |
+| `screen_observe`, `ui_action` | Inspect the screen or interact with an app |
+| `android_device` | Check a TV session, launch a selected app or run TV diagnostics |
 | `rollback_snapshot` | Restore a previously configured test VM snapshot |
 
 See [MCP tool definitions](crates/mcp-server/src/lib.rs), [architecture](docs/ARCHITECTURE.md), [protocol](docs/PROTOCOL.md), [packaging and VM setup](docs/PACKAGING.md) and the [roadmap](docs/ROADMAP.md).
@@ -194,6 +195,25 @@ cargo run -p deskmesh-desktop
 ```
 
 For a headless build run `cargo build --locked -p deskmesh` and `cargo test --locked --workspace --exclude deskmesh-desktop`.
+
+### Android TV preview
+
+Build the [TV node](apps/android) and controller from the same checkout. The APK targets ARM64 devices with Android 13 or later. Window screenshots require Android 14 or later. Use JDK 17, Gradle 8.14.3 and the Android SDK command-line tools with `ANDROID_HOME` set.
+
+```sh
+rustup target add aarch64-linux-android
+sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+gradle -p apps/android assembleDebug testDebugUnitTest lintDebug
+cargo build --locked -p deskmesh
+adb install -r apps/android/build/outputs/apk/debug/DeskMesh-debug.apk
+```
+
+1. Open DeskMesh on the TV, enable its accessibility service and return to the app. Review the selected apps and mode. Jellyfin for Android TV is selected by default when installed.
+2. Choose **Start session**. Run `target/debug/deskmesh controller` on the computer. In a second terminal, use `target/debug/deskmesh pair <address:port> <code>` with the values shown on the TV. Subsequent sessions remember the computer. **Forget computers** removes trust while the session is stopped.
+3. Connect the agent through `target/debug/deskmesh mcp`. Start with `android_device` and `action="status"`. In control mode, launch an allowed package with `action="launch_app"`. Use `screen_observe` with `mode="tree_and_image"` and `image_content=true` for focus and a PNG, then `ui_action` with `action="hotkey"` and e.g. `keys=["right"]`.
+4. Choose **Stop session** on the TV to disconnect. Turning off the screen also ends the session. Remote access stays off until someone starts another session on the TV.
+
+View only mode allows observation and diagnostics. TV nodes reject file transfers, shell commands, process management and VM tools. Optional [Shizuku](https://shizuku.rikka.app/guide/setup/) in ADB mode enables reading the configured Raspberry Pi audio output and restarting selected apps. Start Shizuku and authorize DeskMesh on the TV before starting the session. Shizuku in ADB mode needs to be started again after a reboot.
 
 ## License
 

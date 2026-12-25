@@ -38,6 +38,8 @@ impl GuiEngine for FakeGui {
                     height: 0.08,
                 },
                 enabled: true,
+                focused: false,
+                selected: false,
             }],
             fallback_to_vision: false,
         })
@@ -244,6 +246,16 @@ async fn quic_gui_observe_action_permission_and_kill_switch_suspension() {
         .await;
     assert!(matches!(node_info(&controller, true).await,
         IpcResponse::Error { code, .. } if code == "emergency_stop"));
+    // Even a node that wasn't connected when the stop was broadcast is blocked.
+    let blocked = controller
+        .handle_ipc(IpcRequest::ForwardControl {
+            node: "new-tv".into(),
+            request: ControlRequest::Android {
+                operation: deskmesh_protocol::AndroidOperation::Status,
+            },
+        })
+        .await;
+    assert!(matches!(blocked, IpcResponse::Error { code, .. } if code == "emergency_stop"));
 
     node.shutdown();
     cancel.cancel();

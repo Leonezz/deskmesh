@@ -34,6 +34,10 @@ fn event_label(action: &str, lang: Language) -> (IconName, &str) {
         "process_start" => (IconName::Play, lang.t("启动进程", "Start process")),
         "process_kill" => (IconName::Square, lang.t("终止进程", "Stop process")),
         "screen_observe" => (IconName::ScanLine, lang.t("查看屏幕", "Observe screen")),
+        "android_device" => (
+            IconName::Monitor,
+            lang.t("Android 设备操作", "Android device"),
+        ),
         "ui_action" => (
             IconName::MousePointer2,
             lang.t("操作界面", "Interact with UI"),

@@ -210,6 +210,10 @@ impl NodeRequestHandler for NodeRpcHandler {
     async fn handle_control(&self, req: ControlRequest) -> ControlResponse {
         match req {
             ControlRequest::Ping => ControlResponse::Pong,
+            ControlRequest::Android { .. } => ControlResponse::Error {
+                code: "unsupported_platform".into(),
+                message: "android_device requires an Android node".into(),
+            },
             ControlRequest::GetNodeInfo { include_metrics } => {
                 let load = if include_metrics && !self.policy.kill_switch().is_triggered() {
                     let sampler = self.sampler.clone();

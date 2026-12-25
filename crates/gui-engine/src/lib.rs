@@ -140,6 +140,8 @@ mod tests {
                 height: 0.3,
             },
             enabled: true,
+            focused: false,
+            selected: false,
         }];
 
         let (w, h, out_png) = downscale_and_encode_png(cursor.get_ref(), Some(200), Some(&elems))

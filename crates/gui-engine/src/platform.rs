@@ -736,6 +736,8 @@ mod tests {
                 height: 0.2,
             },
             enabled: true,
+            focused: false,
+            selected: false,
         }]);
 
         let (x, y) = engine

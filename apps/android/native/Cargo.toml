@@ -1,0 +1,28 @@
+[package]
+name = "deskmesh-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+async-trait.workspace = true
+deskmesh-crypto.workspace = true
+deskmesh-protocol.workspace = true
+deskmesh-transport.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
+deskmesh-controller.workspace = true

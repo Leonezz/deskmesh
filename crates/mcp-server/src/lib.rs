@@ -1,6 +1,6 @@
 use deskmesh_protocol::{
-    ControlRequest, ControlResponse, IpcRequest, IpcResponse, McpToolSpec, ObserveMode,
-    PROTOCOL_VERSION, ShellKind, UiAction,
+    AndroidOperation, ControlRequest, ControlResponse, IpcRequest, IpcResponse, McpToolSpec,
+    ObserveMode, PROTOCOL_VERSION, ShellKind, UiAction,
 };
 use deskmesh_transport::ipc_call;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -95,6 +95,11 @@ pub fn core_tool_specs() -> Vec<McpToolSpec> {
         McpToolSpec {
             name: "ui_action",
             description: "Perform clicks, clipboard-safe text input, hotkeys, or drags using element IDs or normalized coordinates.",
+            read_only: false,
+        },
+        McpToolSpec {
+            name: "android_device",
+            description: "Check Android capabilities, launch an approved app, or use optional Shizuku diagnostics and restart.",
             read_only: false,
         },
         McpToolSpec {
@@ -262,6 +267,9 @@ pub struct ScreenObserveArgs {
     /// Optional maximum screenshot width in pixels.
     #[serde(default)]
     pub max_width: Option<u32>,
+    /// Return the PNG as native MCP image content, with the UI tree in JSON.
+    #[serde(default)]
+    pub image_content: bool,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -285,7 +293,7 @@ pub struct UiActionArgs {
     /// Use clipboard-safe paste injection for `type_text`.
     #[serde(default = "default_true")]
     pub use_clipboard: bool,
-    /// Key names for `hotkey` (e.g. `["ctrl", "v"]`).
+    /// Key names for `hotkey`. Android takes one of up, down, left, right, center, back, home.
     #[serde(default)]
     pub keys: Vec<String>,
     /// Starting normalized X coordinate for `drag`.
@@ -300,6 +308,55 @@ pub struct UiActionArgs {
     /// Target normalized Y coordinate for `drag`.
     #[serde(default)]
     pub to_y: f32,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AndroidAction {
+    Status,
+    LaunchApp,
+    RestartApp,
+    Diagnostics,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AndroidDeviceArgs {
+    /// Target Android node ID or display name.
+    pub node: String,
+    pub action: AndroidAction,
+    /// Package from status.allowed_packages, required for launch_app and restart_app.
+    pub package: Option<String>,
+}
+
+impl AndroidDeviceArgs {
+    fn request(self) -> Result<IpcRequest, &'static str> {
+        use AndroidAction::*;
+        let operation = match (self.action, self.package) {
+            (Status, None) => AndroidOperation::Status,
+            (Diagnostics, None) => AndroidOperation::Diagnostics,
+            (Status | Diagnostics, Some(_)) => return Err("This action takes no package"),
+            (action, Some(package))
+                if !package.is_empty()
+                    && package.len() <= 255
+                    && package.split('.').all(|part| {
+                        let mut bytes = part.bytes();
+                        bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+                            && bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    }) =>
+            {
+                if matches!(action, LaunchApp) {
+                    AndroidOperation::LaunchApp { package }
+                } else {
+                    AndroidOperation::RestartApp { package }
+                }
+            }
+            _ => return Err("Supply a package name from android_device status"),
+        };
+        Ok(IpcRequest::ForwardControl {
+            node: self.node,
+            request: ControlRequest::Android { operation },
+        })
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -370,6 +427,20 @@ fn ipc_response_to_tool_result(resp: IpcResponse) -> CallToolResult {
             CallToolResult::success(vec![ContentBlock::text(text)])
         }
     }
+}
+
+fn observation_result(mut response: IpcResponse, image_content: bool) -> CallToolResult {
+    let png = match &mut response {
+        IpcResponse::Control {
+            response: ControlResponse::Observation { observation },
+        } if image_content => observation.image_base64.take(),
+        _ => None,
+    };
+    let mut result = ipc_response_to_tool_result(response);
+    if let Some(data) = png {
+        result.content.push(ContentBlock::image(data, "image/png"));
+    }
+    result
 }
 
 /// Unified DeskMesh MCP server exposing all canonical tools via `rmcp` macros and `schemars`.
@@ -447,6 +518,10 @@ impl DeskMeshMcpServer {
             },
             "ui_action" => match parse(args) {
                 Ok(p) => self.ui_action(p).await,
+                Err(msg) => err_result(msg),
+            },
+            "android_device" => match parse(args) {
+                Ok(p) => self.android_device(p).await,
                 Err(msg) => err_result(msg),
             },
             "rollback_snapshot" => match parse(args) {
@@ -595,14 +670,17 @@ impl DeskMeshMcpServer {
         &self,
         Parameters(args): Parameters<ScreenObserveArgs>,
     ) -> CallToolResult {
-        self.call_backend(IpcRequest::ForwardControl {
-            node: args.node,
-            request: ControlRequest::ScreenObserve {
-                mode: args.mode.into(),
-                max_width: args.max_width,
-            },
-        })
-        .await
+        let response = self
+            .backend
+            .execute(IpcRequest::ForwardControl {
+                node: args.node,
+                request: ControlRequest::ScreenObserve {
+                    mode: args.mode.into(),
+                    max_width: args.max_width,
+                },
+            })
+            .await;
+        observation_result(response, args.image_content)
     }
 
     #[tool(
@@ -650,6 +728,21 @@ impl DeskMeshMcpServer {
     }
 
     #[tool(
+        name = "android_device",
+        description = "Android only. Use status to get locally approved packages and Shizuku state. launch_app opens one. restart_app force-stops and reopens one (requires Shizuku). diagnostics reads uptime, RAM and the audio device when available.",
+        annotations(read_only_hint = false)
+    )]
+    async fn android_device(
+        &self,
+        Parameters(args): Parameters<AndroidDeviceArgs>,
+    ) -> CallToolResult {
+        match args.request() {
+            Ok(request) => self.call_backend(request).await,
+            Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
+        }
+    }
+
+    #[tool(
         name = "rollback_snapshot",
         description = "Roll back a test VM node to a clean snapshot via Parallels, Hyper-V, or Proxmox.",
         annotations(read_only_hint = false)
@@ -676,7 +769,7 @@ impl ServerHandler for DeskMeshMcpServer {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("deskmesh", PROTOCOL_VERSION))
             .with_instructions(
-                "Use push_file/pull_file for binaries and logs, exec_command/process_* for shell & lifecycle, and screen_observe/ui_action for GUI interaction.",
+                "Use screen_observe (image_content=true for vision) and ui_action for GUI interaction. On Android TV, call android_device status for the selected apps and session mode, then use launch_app and single-key hotkeys. File, shell, process and VM tools are desktop-only.",
             )
     }
 }
@@ -732,6 +825,63 @@ mod tests {
     use super::*;
     use serde_json::Value;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn native_image_is_explicit_and_never_duplicated_in_text() {
+        let response = IpcResponse::Control {
+            response: ControlResponse::Observation {
+                observation: deskmesh_protocol::ScreenObservation {
+                    width: 640,
+                    height: 360,
+                    image_base64: Some("cG5n".to_string()),
+                    elements: Vec::new(),
+                    fallback_to_vision: false,
+                },
+            },
+        };
+        let args: ScreenObserveArgs = serde_json::from_str(r#"{"node":"tv"}"#).unwrap();
+        let legacy =
+            serde_json::to_value(observation_result(response.clone(), args.image_content)).unwrap();
+        assert_eq!(legacy["content"].as_array().unwrap().len(), 1);
+        assert!(
+            legacy["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("cG5n")
+        );
+        let native = serde_json::to_value(observation_result(response, true)).unwrap();
+        assert_eq!(native["content"][1]["type"], "image");
+        assert_eq!(native["content"][1]["mimeType"], "image/png");
+        assert_eq!(native["content"][1]["data"], "cG5n");
+        let text = native["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("cG5n"));
+        let metadata: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(metadata["response"]["observation"]["width"], 640);
+    }
+
+    #[test]
+    fn android_device_validates_operation_and_package() {
+        let check = |action, package: Option<&str>| {
+            AndroidDeviceArgs {
+                node: "tv".to_string(),
+                action,
+                package: package.map(String::from),
+            }
+            .request()
+        };
+        assert!(check(AndroidAction::Status, None).is_ok());
+        assert!(check(AndroidAction::Diagnostics, Some("ignored")).is_err());
+        assert!(check(AndroidAction::LaunchApp, None).is_err());
+        assert!(check(AndroidAction::RestartApp, Some("invalid name")).is_err());
+        assert!(check(AndroidAction::LaunchApp, Some("app..tv")).is_err());
+        assert!(check(AndroidAction::LaunchApp, Some("app.2")).is_err());
+        assert!(matches!(
+            check(AndroidAction::LaunchApp, Some("org.jellyfin.androidtv")),
+            Ok(IpcRequest::ForwardControl {
+                request: ControlRequest::Android { operation: AndroidOperation::LaunchApp { package } }, ..
+            }) if package == "org.jellyfin.androidtv"
+        ));
+    }
 
     #[test]
     fn core_tools_match_router_definitions_and_are_unique() {

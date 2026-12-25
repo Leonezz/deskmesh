@@ -1,0 +1,55 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/tv_background" android:fillViewport="true">
+    <LinearLayout
+        android:orientation="vertical" android:gravity="center_vertical"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:paddingHorizontal="40dp" android:paddingVertical="28dp">
+        <LinearLayout
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:layout_marginBottom="22dp">
+            <ImageView android:layout_width="46dp" android:layout_height="46dp"
+                android:src="@drawable/deskmesh" android:importantForAccessibility="no" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="@string/app_name" android:textSize="25sp" android:textStyle="bold"
+                android:textColor="#FFFFFF" android:layout_marginStart="12dp" />
+            <TextView android:id="@+id/version" style="@style/Caption"
+                android:layout_width="0dp" android:layout_weight="1" android:maxLines="1"
+                android:ellipsize="end" android:layout_marginHorizontal="16dp" />
+            <TextView android:id="@+id/status" style="@style/Caption" android:textSize="16sp"
+                android:fontFamily="sans-serif-medium" android:textColor="#7EEEE0" />
+        </LinearLayout>
+        <LinearLayout android:id="@+id/columns" android:orientation="horizontal" android:baselineAligned="false"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical">
+            <LinearLayout android:id="@+id/panel" android:orientation="vertical"
+                android:layout_width="0dp" android:layout_weight="1.2" android:layout_height="wrap_content"
+                android:background="@drawable/panel" android:padding="26dp" android:layout_marginEnd="30dp">
+                <TextView style="@style/Caption" android:text="@string/pairing_label"
+                    android:letterSpacing=".10" android:textColor="#8BC7FF" />
+                <TextView android:id="@+id/code" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:layout_marginVertical="6dp"
+                    android:fontFamily="monospace" android:textSize="49sp"
+                    android:textStyle="bold" android:textColor="#FFFFFF" android:maxLines="1" />
+                <TextView android:id="@+id/pairing" style="@style/Caption" android:minLines="2" />
+                <View android:layout_width="match_parent" android:layout_height="1dp"
+                    android:layout_marginVertical="16dp" android:background="#354867" />
+                <TextView style="@style/Caption" android:text="@string/device_label" />
+                <TextView android:id="@+id/address" style="@style/Caption"
+                    android:textColor="#F0F5FF" android:textSize="20sp"
+                    android:layout_marginTop="4dp" android:fontFamily="sans-serif-medium" />
+                <TextView android:id="@+id/detail" style="@style/Caption"
+                    android:layout_marginTop="14dp" android:lineSpacingExtra="2dp" />
+            </LinearLayout>
+            <LinearLayout android:id="@+id/actions" android:orientation="vertical"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content">
+                <Button android:id="@+id/session" style="@style/Control" />
+                <Button android:id="@+id/new_code" style="@style/Control" android:text="@string/pair" />
+                <Button android:id="@+id/apps" style="@style/Control" />
+                <Button android:id="@+id/mode" style="@style/Control" />
+                <Button android:id="@+id/shizuku" style="@style/Control" />
+                <Button android:id="@+id/forget" style="@style/Control" android:text="@string/forget" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>
