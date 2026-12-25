@@ -19,8 +19,8 @@ android {
         applicationId = "cc.zhuwenq.deskmesh"
         minSdk = 33
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.2"
+        versionCode = 5
+        versionName = "0.3.3"
         ndk.abiFilters += "arm64-v8a"
     }
     signingConfigs {

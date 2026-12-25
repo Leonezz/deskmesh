@@ -7,12 +7,134 @@ use deskmesh_protocol::{
     PlatformCheckItem,
 };
 use deskmesh_transport::ipc_call;
+use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
+
+/// Aggregate CPU and resident memory usage for DeskMesh's own process(es).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AppResourceUsage {
+    /// Total normalized CPU usage in tenths of a percent (`0..=1000` => `0.0%..=100.0%`).
+    pub cpu_tenths_percent: Option<u16>,
+    /// Total resident memory (RSS) in bytes.
+    pub memory_bytes: u64,
+    /// Number of DeskMesh processes included in this reading.
+    pub process_count: usize,
+}
+
+impl AppResourceUsage {
+    pub fn format_cpu(self) -> String {
+        match self.cpu_tenths_percent {
+            Some(tenths) => format!("{:.1}%", f64::from(tenths) / 10.0),
+            None => "—".to_string(),
+        }
+    }
+
+    pub fn format_memory(self) -> String {
+        const KIB: f64 = 1024.0;
+        const MIB: f64 = 1024.0 * 1024.0;
+        const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+        if self.memory_bytes >= 1024 * 1024 * 1024 {
+            format!("{:.2} GB", self.memory_bytes as f64 / GIB)
+        } else if self.memory_bytes >= 1024 * 1024 {
+            format!("{:.1} MB", self.memory_bytes as f64 / MIB)
+        } else {
+            format!("{:.0} KB", self.memory_bytes as f64 / KIB)
+        }
+    }
+}
+
+struct AppResourceSampler {
+    system: System,
+    logical_cpus: usize,
+    last_sample_at: Option<Instant>,
+    warmed_pids: HashSet<Pid>,
+    last_usage: AppResourceUsage,
+}
+
+impl AppResourceSampler {
+    fn new() -> Self {
+        let logical_cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        Self {
+            system: System::new(),
+            logical_cpus,
+            last_sample_at: None,
+            warmed_pids: HashSet::new(),
+            last_usage: AppResourceUsage::default(),
+        }
+    }
+
+    fn sample(&mut self, pids: &[u32]) -> AppResourceUsage {
+        self.sample_with_min_interval(pids, Duration::from_secs(2))
+    }
+
+    fn sample_with_min_interval(
+        &mut self,
+        pids: &[u32],
+        min_interval: Duration,
+    ) -> AppResourceUsage {
+        if self
+            .last_sample_at
+            .is_some_and(|at| at.elapsed() < min_interval)
+            && self.last_usage.memory_bytes > 0
+        {
+            return self.last_usage;
+        }
+
+        let mut unique = pids.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        let sys_pids: Vec<Pid> = unique.into_iter().map(Pid::from_u32).collect();
+
+        // Refresh only DeskMesh's own PID(s), never a full system process scan.
+        self.system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&sys_pids),
+            ProcessRefreshKind::new().with_cpu().with_memory(),
+        );
+
+        let mut memory_bytes = 0u64;
+        let mut raw_cpu_sum = 0.0f32;
+        let mut process_count = 0usize;
+        let mut has_warmed = false;
+        let mut alive = HashSet::with_capacity(sys_pids.len());
+
+        for &pid in &sys_pids {
+            if let Some(proc_info) = self.system.process(pid) {
+                alive.insert(pid);
+                process_count += 1;
+                memory_bytes = memory_bytes.saturating_add(proc_info.memory());
+                if self.warmed_pids.contains(&pid) {
+                    has_warmed = true;
+                    raw_cpu_sum += proc_info.cpu_usage();
+                }
+            }
+        }
+
+        self.warmed_pids = alive;
+        let cpu_tenths_percent = if has_warmed {
+            let normalized = (raw_cpu_sum / (self.logical_cpus.max(1) as f32)).clamp(0.0, 100.0);
+            Some((normalized * 10.0).round() as u16)
+        } else {
+            None
+        };
+
+        let usage = AppResourceUsage {
+            cpu_tenths_percent,
+            memory_bytes,
+            process_count,
+        };
+        self.last_sample_at = Some(Instant::now());
+        self.last_usage = usage;
+        usage
+    }
+}
 
 pub struct NodeReading {
     pub info: NodeInfo,
@@ -101,6 +223,7 @@ impl NodeSnapshot {
 pub struct DesktopSnapshot {
     pub controller: ControllerSnapshot,
     pub node: NodeSnapshot,
+    pub resources: AppResourceUsage,
 }
 
 /// A resume must only affect services that the user saw paused.
@@ -233,6 +356,7 @@ pub struct DesktopBackend {
     embedded_node: Mutex<Option<(Arc<NodeService>, CancellationToken)>>,
     #[cfg(windows)]
     embedded_worker: Mutex<Option<CancellationToken>>,
+    resource_sampler: Arc<Mutex<AppResourceSampler>>,
 }
 
 impl DesktopBackend {
@@ -244,6 +368,7 @@ impl DesktopBackend {
             embedded_node: Mutex::new(None),
             #[cfg(windows)]
             embedded_worker: Mutex::new(None),
+            resource_sampler: Arc::new(Mutex::new(AppResourceSampler::new())),
         }
     }
 
@@ -306,15 +431,18 @@ impl DesktopBackend {
             ..ControllerSnapshot::default()
         };
 
+        let mut controller_pid = None;
         if let Some(IpcResponse::ControllerStatus {
             fingerprint_short,
             emergency_stopped,
+            pid,
             ..
         }) = status
         {
             controller.connected = true;
             controller.fingerprint_short = fingerprint_short;
             controller.emergency_stopped = emergency_stopped;
+            controller_pid = pid;
         }
 
         if let Ok(IpcResponse::Nodes { nodes }) =
@@ -334,6 +462,7 @@ impl DesktopBackend {
             ..NodeSnapshot::default()
         };
 
+        let mut node_pid = None;
         if let Ok(NodeIpcResponse::NodeStatus {
             info,
             fingerprint_short,
@@ -341,6 +470,7 @@ impl DesktopBackend {
             pairing_expires_at,
             kill_switch_active,
             paired_count,
+            pid,
         }) = ipc_call::<_, NodeIpcResponse>(&self.node_ipc, &NodeIpcRequest::GetNodeStatus).await
         {
             node.running = true;
@@ -350,6 +480,7 @@ impl DesktopBackend {
             node.pairing_expires_at = pairing_expires_at;
             node.kill_switch_active = kill_switch_active;
             node.paired_count = paired_count;
+            node_pid = pid;
         }
 
         if node.running
@@ -368,7 +499,25 @@ impl DesktopBackend {
             }
         }
 
-        DesktopSnapshot { controller, node }
+        let mut pids = vec![std::process::id()];
+        if let Some(pid) = controller_pid {
+            pids.push(pid);
+        }
+        if let Some(pid) = node_pid {
+            pids.push(pid);
+        }
+        let sampler = Arc::clone(&self.resource_sampler);
+        let resources = tokio::task::spawn_blocking(move || {
+            sampler.lock().expect("resource sampler lock").sample(&pids)
+        })
+        .await
+        .unwrap_or_default();
+
+        DesktopSnapshot {
+            controller,
+            node,
+            resources,
+        }
     }
 
     #[cfg(windows)]
@@ -449,6 +598,23 @@ impl DesktopBackend {
             .await
         {
             Ok(IpcResponse::Paired { node }) => Ok(node),
+            Ok(IpcResponse::Error { message, .. }) => Err(message),
+            Ok(_) => Err("Unexpected controller response".into()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    pub async fn unpair_node(&self, id: &NodeId) -> Result<(), String> {
+        let _ = self.controller_status().await;
+        match ipc_call::<_, IpcResponse>(
+            &self.controller_ipc,
+            &IpcRequest::UnpairNode {
+                node: id.to_string(),
+            },
+        )
+        .await
+        {
+            Ok(IpcResponse::Ack) => Ok(()),
             Ok(IpcResponse::Error { message, .. }) => Err(message),
             Ok(_) => Err("Unexpected controller response".into()),
             Err(err) => Err(err.to_string()),
@@ -821,5 +987,52 @@ mod tests {
         assert_eq!(events.last().unwrap().timestamp, 50);
         assert!(!events[0].ok);
         assert_eq!(events[0].detail, "echo 149 (exit 0)");
+    }
+
+    #[test]
+    fn resource_usage_formats_cpu_and_memory() {
+        let empty = AppResourceUsage::default();
+        assert_eq!(empty.format_cpu(), "—");
+        assert_eq!(empty.format_memory(), "0 KB");
+
+        let kb = AppResourceUsage {
+            cpu_tenths_percent: Some(0),
+            memory_bytes: 512 * 1024,
+            process_count: 1,
+        };
+        assert_eq!(kb.format_cpu(), "0.0%");
+        assert_eq!(kb.format_memory(), "512 KB");
+
+        let mb = AppResourceUsage {
+            cpu_tenths_percent: Some(143),
+            memory_bytes: 48 * 1024 * 1024 + 512 * 1024,
+            process_count: 2,
+        };
+        assert_eq!(mb.format_cpu(), "14.3%");
+        assert_eq!(mb.format_memory(), "48.5 MB");
+
+        let gb = AppResourceUsage {
+            cpu_tenths_percent: Some(1000),
+            memory_bytes: 3 * 1024 * 1024 * 1024 / 2,
+            process_count: 3,
+        };
+        assert_eq!(gb.format_cpu(), "100.0%");
+        assert_eq!(gb.format_memory(), "1.50 GB");
+    }
+
+    #[test]
+    fn resource_sampler_tracks_self_pid_and_warms_cpu() {
+        let pid = std::process::id();
+        let mut sampler = AppResourceSampler::new();
+        let first = sampler.sample_with_min_interval(&[pid, pid], Duration::ZERO);
+        assert_eq!(first.process_count, 1);
+        assert!(first.memory_bytes > 0);
+        assert_eq!(first.cpu_tenths_percent, None);
+
+        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL + Duration::from_millis(50));
+        let second = sampler.sample_with_min_interval(&[pid], Duration::ZERO);
+        assert_eq!(second.process_count, 1);
+        assert!(second.memory_bytes > 0);
+        assert!(second.cpu_tenths_percent.is_some());
     }
 }

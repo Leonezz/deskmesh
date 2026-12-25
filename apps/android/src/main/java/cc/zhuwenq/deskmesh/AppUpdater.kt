@@ -270,10 +270,14 @@ internal object AppUpdater {
         }
     }
 
-    fun commitInstall(context: Context, apkFile: File): Result<Unit> = runCatching {
+    fun commitInstall(
+        context: Context,
+        apkFile: File,
+        targetPackage: String? = context.packageName,
+    ): Result<Unit> = runCatching {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            setAppPackageName(context.packageName)
+            if (targetPackage != null) setAppPackageName(targetPackage)
             setSize(apkFile.length())
         }
         val sessionId = installer.createSession(params)

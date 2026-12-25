@@ -197,11 +197,180 @@ fn capture_primary_monitor_image() -> Result<image::DynamicImage, GuiError> {
     Ok(image::DynamicImage::ImageRgba8(rgba))
 }
 
-#[cfg(any(
-    target_os = "macos",
-    target_os = "windows",
-    feature = "linux-native-input"
-))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn map_windows_vk(name: &str) -> Option<(u16, bool)> {
+    let normalized = name.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "ctrl" | "control" | "lctrl" => Some((0x11, false)),
+        "rctrl" => Some((0xA3, true)),
+        "cmd" | "command" | "meta" | "super" | "win" | "lwin" => Some((0x5B, true)),
+        "rwin" => Some((0x5C, true)),
+        "alt" | "option" | "lalt" => Some((0x12, false)),
+        "ralt" => Some((0xA5, true)),
+        "shift" | "lshift" => Some((0x10, false)),
+        "rshift" => Some((0xA1, false)),
+        "enter" | "return" => Some((0x0D, false)),
+        "tab" => Some((0x09, false)),
+        "esc" | "escape" => Some((0x1B, false)),
+        "space" => Some((0x20, false)),
+        "backspace" => Some((0x08, false)),
+        "delete" | "del" => Some((0x2E, true)),
+        "insert" | "ins" => Some((0x2D, true)),
+        "home" => Some((0x24, true)),
+        "end" => Some((0x23, true)),
+        "pageup" | "pgup" => Some((0x21, true)),
+        "pagedown" | "pgdn" => Some((0x22, true)),
+        "up" | "arrowup" => Some((0x26, true)),
+        "down" | "arrowdown" => Some((0x28, true)),
+        "left" | "arrowleft" => Some((0x25, true)),
+        "right" | "arrowright" => Some((0x27, true)),
+        "-" => Some((0xBD, false)),
+        "=" | "+" => Some((0xBB, false)),
+        "," => Some((0xBC, false)),
+        "." => Some((0xBE, false)),
+        "/" => Some((0xBF, false)),
+        ";" => Some((0xBA, false)),
+        "'" => Some((0xDE, false)),
+        "[" => Some((0xDB, false)),
+        "]" => Some((0xDD, false)),
+        "\\" => Some((0xDC, false)),
+        "`" => Some((0xC0, false)),
+        other => {
+            if let Some(num) = other.strip_prefix('f').and_then(|s| s.parse::<u16>().ok())
+                && (1..=12).contains(&num)
+            {
+                return Some((0x70 + (num - 1), false));
+            }
+            let mut chars = other.chars();
+            let ch = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            if ch.is_ascii_alphabetic() {
+                Some((ch.to_ascii_uppercase() as u16, false))
+            } else if ch.is_ascii_digit() {
+                Some((ch as u16, false))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn send_windows_hotkey(keys: &[String]) -> Result<(), GuiError> {
+    const INPUT_KEYBOARD: u32 = 1;
+    const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct WinMouseInput {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct WinKeybdInput {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    union WinInputUnion {
+        mi: WinMouseInput,
+        ki: WinKeybdInput,
+    }
+
+    #[repr(C)]
+    struct WinInput {
+        r#type: u32,
+        u: WinInputUnion,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SendInput(c_inputs: u32, p_inputs: *const WinInput, cb_size: i32) -> u32;
+        fn MapVirtualKeyW(u_code: u32, u_map_type: u32) -> u32;
+    }
+
+    let parsed: Vec<(u16, bool)> = keys
+        .iter()
+        .map(|k| {
+            map_windows_vk(k)
+                .ok_or_else(|| GuiError::ActionFailed(format!("unsupported key name '{k}'")))
+        })
+        .collect::<Result<_, _>>()?;
+    if parsed.is_empty() {
+        return Err(GuiError::ActionFailed(
+            "hotkey requires at least one key".to_string(),
+        ));
+    }
+
+    let send_one = |vk: u16, extended: bool, key_up: bool| -> Result<(), GuiError> {
+        let mut flags = 0u32;
+        if extended {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        if key_up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        let scan = unsafe { (MapVirtualKeyW(vk as u32, 0) & 0xFF) as u16 };
+        let input = WinInput {
+            r#type: INPUT_KEYBOARD,
+            u: WinInputUnion {
+                ki: WinKeybdInput {
+                    w_vk: vk,
+                    w_scan: scan,
+                    dw_flags: flags,
+                    time: 0,
+                    dw_extra_info: 0,
+                },
+            },
+        };
+        let sent = unsafe { SendInput(1, &input, std::mem::size_of::<WinInput>() as i32) };
+        if sent != 1 {
+            return Err(GuiError::ActionFailed(format!(
+                "SendInput failed for vk=0x{vk:02x}: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        Ok(())
+    };
+
+    let (last, modifiers) = parsed.split_last().expect("non-empty keys");
+    let mut pressed: Vec<(u16, bool)> = Vec::with_capacity(modifiers.len());
+    for &(vk, ext) in modifiers {
+        if let Err(err) = send_one(vk, ext, false) {
+            for (pvk, pext) in pressed.into_iter().rev() {
+                let _ = send_one(pvk, pext, true);
+            }
+            return Err(err);
+        }
+        pressed.push((vk, ext));
+    }
+    if !pressed.is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    let click_res = send_one(last.0, last.1, false).and_then(|()| send_one(last.0, last.1, true));
+    if !pressed.is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    for (pvk, pext) in pressed.into_iter().rev() {
+        let _ = send_one(pvk, pext, true);
+    }
+    click_res
+}
+
+#[cfg(any(target_os = "macos", feature = "linux-native-input"))]
 fn map_enigo_key(name: &str) -> Option<enigo::Key> {
     use enigo::Key;
     match name.trim().to_ascii_lowercase().as_str() {
@@ -219,6 +388,18 @@ fn map_enigo_key(name: &str) -> Option<enigo::Key> {
         "down" | "arrowdown" => Some(Key::DownArrow),
         "left" | "arrowleft" => Some(Key::LeftArrow),
         "right" | "arrowright" => Some(Key::RightArrow),
+        "f1" => Some(Key::F1),
+        "f2" => Some(Key::F2),
+        "f3" => Some(Key::F3),
+        "f4" => Some(Key::F4),
+        "f5" => Some(Key::F5),
+        "f6" => Some(Key::F6),
+        "f7" => Some(Key::F7),
+        "f8" => Some(Key::F8),
+        "f9" => Some(Key::F9),
+        "f10" => Some(Key::F10),
+        "f11" => Some(Key::F11),
+        "f12" => Some(Key::F12),
         other if other.chars().count() == 1 => other.chars().next().map(Key::Unicode),
         _ => None,
     }
@@ -238,11 +419,7 @@ where
     f(&mut enigo)
 }
 
-#[cfg(any(
-    target_os = "macos",
-    target_os = "windows",
-    feature = "linux-native-input"
-))]
+#[cfg(any(target_os = "macos", feature = "linux-native-input"))]
 fn send_enigo_hotkey(keys: &[String]) -> Result<(), GuiError> {
     use enigo::{Direction, Keyboard};
 
@@ -293,6 +470,14 @@ fn map_xdotool_key(name: &str) -> String {
         "down" | "arrowdown" => "Down".to_string(),
         "left" | "arrowleft" => "Left".to_string(),
         "right" | "arrowright" => "Right".to_string(),
+        other
+            if other
+                .strip_prefix('f')
+                .and_then(|s| s.parse::<u8>().ok())
+                .is_some_and(|n| (1..=12).contains(&n)) =>
+        {
+            other.to_ascii_uppercase()
+        }
         other => other.to_string(),
     }
 }
@@ -342,11 +527,12 @@ impl LocalGuiEngine {
     }
 
     fn send_paste_hotkey(&self) -> Result<(), GuiError> {
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "windows",
-            feature = "linux-native-input"
-        ))]
+        #[cfg(target_os = "windows")]
+        {
+            send_windows_hotkey(&["ctrl".to_string(), "v".to_string()])
+        }
+
+        #[cfg(any(target_os = "macos", feature = "linux-native-input"))]
         {
             let modifier = if cfg!(target_os = "macos") {
                 "meta"
@@ -420,11 +606,12 @@ impl LocalGuiEngine {
     }
 
     fn perform_hotkey(&self, keys: &[String]) -> Result<(), GuiError> {
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "windows",
-            feature = "linux-native-input"
-        ))]
+        #[cfg(target_os = "windows")]
+        {
+            send_windows_hotkey(keys)
+        }
+
+        #[cfg(any(target_os = "macos", feature = "linux-native-input"))]
         {
             send_enigo_hotkey(keys)
         }
@@ -746,5 +933,16 @@ mod tests {
         assert!((x - 0.4).abs() < 0.001);
         assert!((y - 0.5).abs() < 0.001);
         assert!(engine.resolve_click_coords(Some(99), None, None).is_err());
+    }
+
+    #[test]
+    fn windows_vk_mapping_marks_extended_win_and_nav_keys() {
+        assert_eq!(map_windows_vk("win"), Some((0x5B, true)));
+        assert_eq!(map_windows_vk("r"), Some((0x52, false)));
+        assert_eq!(map_windows_vk("R"), Some((0x52, false)));
+        assert_eq!(map_windows_vk("f4"), Some((0x73, false)));
+        assert_eq!(map_windows_vk("up"), Some((0x26, true)));
+        assert_eq!(map_windows_vk("enter"), Some((0x0D, false)));
+        assert_eq!(map_windows_vk("unknown_key"), None);
     }
 }

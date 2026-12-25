@@ -14,7 +14,6 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
-import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -28,8 +27,6 @@ class MainActivity : Activity() {
     private val service get() = TvAccessibilityService.connected
     private val session get() = service?.session
     private val handler = Handler(Looper.getMainLooper())
-    private var choices: Map<String, String> = emptyMap()
-    private val allowed get() = apps.selected intersect choices.keys
     private val trustFile get() = File(noBackupFilesDir, "trusted_peers.json")
     private var availableRelease: ApkRelease? = null
     private var checkingUpdate = false
@@ -55,7 +52,6 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContentView(R.layout.main)
         if (resources.configuration.screenWidthDp < 720) {
             findViewById<LinearLayout>(R.id.columns).orientation = LinearLayout.VERTICAL
@@ -80,10 +76,9 @@ class MainActivity : Activity() {
                     apps.sessionWanted = false
                     current.stop()
                 }
-                allowed.isEmpty() -> chooseApps()
                 else -> {
                     apps.sessionWanted = true
-                    current.start(apps, allowed)
+                    current.start(apps)
                 }
             }
             render()
@@ -97,7 +92,6 @@ class MainActivity : Activity() {
             render()
         }
         button(R.id.background).setOnClickListener { toggleAlwaysOn() }
-        button(R.id.apps).setOnClickListener { chooseApps() }
         button(R.id.shizuku).setOnClickListener { shizuku() }
         button(R.id.update).setOnClickListener { onUpdateClicked() }
         button(R.id.forget).setOnClickListener {
@@ -125,7 +119,6 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        choices = apps.choices()
         val pending = pendingVerifiedApk
         if (pending != null && packageManager.canRequestPackageInstalls()) {
             pendingVerifiedApk = null
@@ -142,21 +135,6 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         Shizuku.removeRequestPermissionResultListener(permission)
         super.onDestroy()
-    }
-
-    private fun chooseApps() {
-        if (choices.isEmpty()) return message(R.string.no_apps)
-        val selected = allowed.toMutableSet()
-        val packages = choices.keys.toList()
-        val labels = choices.map { (name, label) -> "$label\n$name" }.toTypedArray()
-        AlertDialog.Builder(this).setTitle(R.string.allow_apps)
-            .setMultiChoiceItems(labels, BooleanArray(labels.size) { packages[it] in selected }) { _, index, checked ->
-                if (checked) selected.add(packages[index]) else selected.remove(packages[index])
-            }.setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                apps.selected = selected
-                render()
-            }.show()
     }
 
     private fun shizuku() {
@@ -196,9 +174,9 @@ class MainActivity : Activity() {
                     )
                 }
             }
-            if (service != null && session == null && allowed.isNotEmpty()) {
+            if (service != null && session == null) {
                 apps.sessionWanted = true
-                service?.start(apps, allowed)
+                service?.start(apps)
             }
         }
         service?.syncKeepAlive()
@@ -347,12 +325,6 @@ class MainActivity : Activity() {
             active != null -> R.string.stop
             else -> R.string.start
         })
-        val labels = allowed.mapNotNull(choices::get)
-        button(R.id.apps).text = getString(R.string.apps, when (labels.size) {
-            0 -> getString(R.string.select_apps)
-            1 -> labels.first()
-            else -> resources.getQuantityString(R.plurals.multiple_apps, labels.size, labels.first(), labels.size)
-        })
         button(R.id.mode).setText(if (apps.readOnly) R.string.mode_read_only else R.string.mode_control)
         button(R.id.background).setText(if (apps.alwaysOn) R.string.background_on else R.string.background_off)
         button(R.id.shizuku).setText(when (Maintenance.state()) {
@@ -372,7 +344,7 @@ class MainActivity : Activity() {
         button(R.id.update).alpha = if (button(R.id.update).isEnabled) 1f else .65f
         button(R.id.new_code).visibility = if (status != null) View.VISIBLE else View.GONE
         button(R.id.forget).visibility = if (active == null && trustFile.exists()) View.VISIBLE else View.GONE
-        for (id in intArrayOf(R.id.mode, R.id.shizuku, R.id.apps)) {
+        for (id in intArrayOf(R.id.mode, R.id.shizuku)) {
             button(id).isEnabled = active == null
             button(id).alpha = if (active == null) 1f else .65f
         }

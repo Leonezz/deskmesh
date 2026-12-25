@@ -498,7 +498,7 @@ impl DeskMeshApp {
                         verified
                             .map(|n| match (n.os, n.permission) {
                                 (OsKind::Android, PermissionLevel::TestMode) => {
-                                    lang.t("查看和控制所选应用", "View and control selected apps")
+                                    lang.t("全局查看和控制", "Global view and control")
                                 }
                                 _ => permission_name(n.permission, lang),
                             })
@@ -510,6 +510,9 @@ impl DeskMeshApp {
                 self.inspection.as_ref().and_then(|r| r.as_ref().err()),
                 |panel, error| panel.child(notice(error.clone(), t.warning, IconName::CircleAlert)),
             )
+            .when_some(self.unpair_error.as_ref(), |panel, error| {
+                panel.child(notice(error.clone(), t.warning, IconName::CircleAlert))
+            })
             .child(
                 h_flex()
                     .mt_auto()
@@ -517,6 +520,48 @@ impl DeskMeshApp {
                     .justify_between()
                     .gap(px(12.))
                     .child(muted(hint, cx).flex_1())
+                    .child(if self.confirm_unpair.as_ref() == Some(&id) {
+                        let id_confirm = id.clone();
+                        let unpairing = self.unpairing.as_ref() == Some(&id);
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                Button::new("cancel-unpair")
+                                    .ghost()
+                                    .label(lang.t("取消", "Cancel"))
+                                    .disabled(unpairing)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_unpair = None;
+                                        this.unpair_error = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("confirm-unpair")
+                                    .danger()
+                                    .loading(unpairing)
+                                    .disabled(unpairing)
+                                    .label(lang.t("确认移除", "Remove"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.unpair_selected_node(id_confirm.clone(), cx);
+                                    })),
+                            )
+                            .into_any_element()
+                    } else {
+                        let id_unpair = id.clone();
+                        Button::new("unpair-node")
+                            .ghost()
+                            .icon(IconName::CloudOff)
+                            .label(lang.t("移除设备", "Forget device"))
+                            .disabled(self.unpairing.is_some())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm_unpair = Some(id_unpair.clone());
+                                this.unpair_error = None;
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    })
                     .child(
                         Button::new("inspect-node")
                             .outline()

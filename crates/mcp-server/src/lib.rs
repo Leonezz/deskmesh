@@ -99,7 +99,7 @@ pub fn core_tool_specs() -> Vec<McpToolSpec> {
         },
         McpToolSpec {
             name: "android_device",
-            description: "Check Android capabilities, launch an approved app, or use optional Shizuku diagnostics and restart.",
+            description: "Inspect Android status/apps/diagnostics, launch/stop/restart any package, or install an APK.",
             read_only: false,
         },
         McpToolSpec {
@@ -293,7 +293,7 @@ pub struct UiActionArgs {
     /// Use clipboard-safe paste injection for `type_text`.
     #[serde(default = "default_true")]
     pub use_clipboard: bool,
-    /// Key names for `hotkey`. Android takes one of up, down, left, right, center, back, home.
+    /// Key names for `hotkey`. On Android: up, down, left, right, center/enter/ok, back, home, recents, notifications, quick_settings, power_dialog, lock_screen, all_apps (1–16 sequential keys).
     #[serde(default)]
     pub keys: Vec<String>,
     /// Starting normalized X coordinate for `drag`.
@@ -314,8 +314,11 @@ pub struct UiActionArgs {
 #[serde(rename_all = "snake_case")]
 pub enum AndroidAction {
     Status,
+    ListApps,
     LaunchApp,
+    StopApp,
     RestartApp,
+    InstallApk,
     Diagnostics,
 }
 
@@ -324,18 +327,38 @@ pub struct AndroidDeviceArgs {
     /// Target Android node ID or display name.
     pub node: String,
     pub action: AndroidAction,
-    /// Package from status.allowed_packages, required for launch_app and restart_app.
+    /// Android package name (required for launch_app, stop_app, and restart_app).
+    #[serde(default)]
     pub package: Option<String>,
+    /// APK path on the Android node (relative to staging_dir or absolute), required for install_apk.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Include system packages when action is list_apps.
+    #[serde(default)]
+    pub include_system: bool,
 }
 
 impl AndroidDeviceArgs {
     fn request(self) -> Result<IpcRequest, &'static str> {
         use AndroidAction::*;
-        let operation = match (self.action, self.package) {
-            (Status, None) => AndroidOperation::Status,
-            (Diagnostics, None) => AndroidOperation::Diagnostics,
-            (Status | Diagnostics, Some(_)) => return Err("This action takes no package"),
-            (action, Some(package))
+        let operation = match (self.action, self.package, self.path) {
+            (Status, None, None) => AndroidOperation::Status,
+            (Diagnostics, None, None) => AndroidOperation::Diagnostics,
+            (ListApps, None, None) => AndroidOperation::ListApps {
+                include_system: self.include_system,
+            },
+            (Status | Diagnostics | ListApps, _, _) => {
+                return Err("This action takes no package or path");
+            }
+            (InstallApk, None, Some(path)) if !path.trim().is_empty() => {
+                AndroidOperation::InstallApk {
+                    path: path.trim().to_string(),
+                }
+            }
+            (InstallApk, _, _) => {
+                return Err("Supply a non-empty APK path and no package for install_apk");
+            }
+            (action, Some(package), None)
                 if !package.is_empty()
                     && package.len() <= 255
                     && package.split('.').all(|part| {
@@ -344,13 +367,14 @@ impl AndroidDeviceArgs {
                             && bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
                     }) =>
             {
-                if matches!(action, LaunchApp) {
-                    AndroidOperation::LaunchApp { package }
-                } else {
-                    AndroidOperation::RestartApp { package }
+                match action {
+                    LaunchApp => AndroidOperation::LaunchApp { package },
+                    StopApp => AndroidOperation::StopApp { package },
+                    RestartApp => AndroidOperation::RestartApp { package },
+                    _ => unreachable!(),
                 }
             }
-            _ => return Err("Supply a package name from android_device status"),
+            _ => return Err("Supply a valid Android package name and no path"),
         };
         Ok(IpcRequest::ForwardControl {
             node: self.node,
@@ -729,7 +753,7 @@ impl DeskMeshMcpServer {
 
     #[tool(
         name = "android_device",
-        description = "Android only. Use status to get locally approved packages and Shizuku state. launch_app opens one. restart_app force-stops and reopens one (requires Shizuku). diagnostics reads uptime, RAM and the audio device when available.",
+        description = "Android only. status returns API level, read_only, shizuku, staging_dir, global_control and active_package. list_apps enumerates installed packages (include_system optional). launch_app opens any package. stop_app/restart_app force-stop via Shizuku. install_apk installs an APK from staging_dir or an absolute path (silent via Shizuku, otherwise system prompt). diagnostics reads uptime, RAM and audio output when available.",
         annotations(read_only_hint = false)
     )]
     async fn android_device(
@@ -769,7 +793,7 @@ impl ServerHandler for DeskMeshMcpServer {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("deskmesh", PROTOCOL_VERSION))
             .with_instructions(
-                "Use screen_observe (image_content=true for vision) and ui_action for GUI interaction. On Android TV, call android_device status for the selected apps and session mode, then use launch_app and single-key hotkeys. File, shell, process and VM tools are desktop-only.",
+                "Use screen_observe (image_content=true for vision) and ui_action for GUI interaction. Android nodes support global multi-window screen_observe and ui_action (whole-display capture on Android 13+), push_file/pull_file (relative paths resolve under staging_dir from android_device status), exec_command (uses Shizuku ADB shell when connected, else app shell), and android_device (status, list_apps, launch_app, stop_app, restart_app, install_apk, diagnostics). Managed background processes and VM snapshots are desktop-only.",
             )
     }
 }
@@ -861,25 +885,63 @@ mod tests {
 
     #[test]
     fn android_device_validates_operation_and_package() {
-        let check = |action, package: Option<&str>| {
+        let check = |action, package: Option<&str>, path: Option<&str>, include_system| {
             AndroidDeviceArgs {
                 node: "tv".to_string(),
                 action,
                 package: package.map(String::from),
+                path: path.map(String::from),
+                include_system,
             }
             .request()
         };
-        assert!(check(AndroidAction::Status, None).is_ok());
-        assert!(check(AndroidAction::Diagnostics, Some("ignored")).is_err());
-        assert!(check(AndroidAction::LaunchApp, None).is_err());
-        assert!(check(AndroidAction::RestartApp, Some("invalid name")).is_err());
-        assert!(check(AndroidAction::LaunchApp, Some("app..tv")).is_err());
-        assert!(check(AndroidAction::LaunchApp, Some("app.2")).is_err());
+        assert!(check(AndroidAction::Status, None, None, false).is_ok());
+        assert!(check(AndroidAction::ListApps, None, None, true).is_ok());
+        assert!(check(AndroidAction::ListApps, Some("pkg"), None, false).is_err());
+        assert!(check(AndroidAction::Diagnostics, Some("ignored"), None, false).is_err());
+        assert!(check(AndroidAction::Status, None, Some("a.apk"), false).is_err());
+        assert!(check(AndroidAction::LaunchApp, None, None, false).is_err());
+        assert!(check(AndroidAction::StopApp, Some("invalid name"), None, false).is_err());
+        assert!(check(AndroidAction::RestartApp, Some("invalid name"), None, false).is_err());
+        assert!(check(AndroidAction::LaunchApp, Some("app..tv"), None, false).is_err());
+        assert!(check(AndroidAction::LaunchApp, Some("app.2"), None, false).is_err());
+        assert!(
+            check(
+                AndroidAction::LaunchApp,
+                Some("org.jellyfin.androidtv"),
+                Some("a.apk"),
+                false
+            )
+            .is_err()
+        );
+        assert!(check(AndroidAction::InstallApk, None, None, false).is_err());
+        assert!(check(AndroidAction::InstallApk, None, Some("   "), false).is_err());
+        assert!(
+            check(
+                AndroidAction::InstallApk,
+                Some("org.app"),
+                Some("a.apk"),
+                false
+            )
+            .is_err()
+        );
         assert!(matches!(
-            check(AndroidAction::LaunchApp, Some("org.jellyfin.androidtv")),
+            check(AndroidAction::LaunchApp, Some("org.jellyfin.androidtv"), None, false),
             Ok(IpcRequest::ForwardControl {
                 request: ControlRequest::Android { operation: AndroidOperation::LaunchApp { package } }, ..
             }) if package == "org.jellyfin.androidtv"
+        ));
+        assert!(matches!(
+            check(AndroidAction::StopApp, Some("com.android.settings"), None, false),
+            Ok(IpcRequest::ForwardControl {
+                request: ControlRequest::Android { operation: AndroidOperation::StopApp { package } }, ..
+            }) if package == "com.android.settings"
+        ));
+        assert!(matches!(
+            check(AndroidAction::InstallApk, None, Some(" app-debug.apk "), false),
+            Ok(IpcRequest::ForwardControl {
+                request: ControlRequest::Android { operation: AndroidOperation::InstallApk { path } }, ..
+            }) if path == "app-debug.apk"
         ));
     }
 

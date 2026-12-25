@@ -36,8 +36,8 @@ fn tool_text(name: &str, lang: Language) -> &'static str {
         "process_kill" => lang.t("终止托管进程", "Stop a managed process"),
         "screen_observe" => lang.t("获取截图或界面元素树", "Capture the screen or UI tree"),
         "android_device" => lang.t(
-            "查看 Android TV 状态或管理已获准的应用",
-            "Check TV status or manage selected Android apps",
+            "管理 Android 设备、安装 APK 与全局应用控制",
+            "Manage Android device, install APKs & control apps",
         ),
         "ui_action" => lang.t("模拟点击、输入和拖动", "Click, type or drag"),
         "rollback_snapshot" => lang.t("将测试虚拟机恢复到快照", "Restore a test VM snapshot"),

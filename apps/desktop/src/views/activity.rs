@@ -23,6 +23,7 @@ fn event_time(timestamp: u64) -> String {
 fn event_label(action: &str, lang: Language) -> (IconName, &str) {
     match action {
         "pair_node" => (IconName::Link2, lang.t("配对设备", "Pair device")),
+        "unpair_node" => (IconName::CloudOff, lang.t("移除设备", "Forget device")),
         "emergency_stop" => (IconName::OctagonPause, lang.t("请求急停", "Emergency stop")),
         "resume_control" => (IconName::Play, lang.t("恢复控制", "Resume control")),
         "set_emergency_stop" => (

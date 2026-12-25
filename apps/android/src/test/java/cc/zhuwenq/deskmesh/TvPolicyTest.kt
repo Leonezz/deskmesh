@@ -1,8 +1,6 @@
 package cc.zhuwenq.deskmesh
 
 import android.accessibilityservice.AccessibilityService
-import android.view.InputDevice
-import android.view.KeyEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -18,20 +16,35 @@ class TvPolicyTest {
         }
     }
 
-    @Test fun tvKeysAreLimitedToNavigation() {
+    @Test fun tvKeysSupportGlobalNavigationAndSystemActions() {
         assertEquals(AccessibilityService.GLOBAL_ACTION_DPAD_DOWN, tvKey("DPAD_DOWN"))
         assertEquals(AccessibilityService.GLOBAL_ACTION_DPAD_CENTER, tvKey("ok"))
+        assertEquals(AccessibilityService.GLOBAL_ACTION_DPAD_CENTER, tvKey("select"))
         assertEquals(AccessibilityService.GLOBAL_ACTION_BACK, tvKey("Back"))
-        assertThrows(Denied::class.java) { tvKey("POWER") }
+        assertEquals(AccessibilityService.GLOBAL_ACTION_BACK, tvKey("esc"))
+        assertEquals(AccessibilityService.GLOBAL_ACTION_RECENTS, tvKey("recents"))
+        assertEquals(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS, tvKey("notifications"))
+        assertEquals(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS, tvKey("quick_settings"))
+        assertEquals(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG, tvKey("power_dialog"))
+        assertEquals(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN, tvKey("lock_screen"))
+        assertEquals(AccessibilityService.GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS, tvKey("all_apps"))
         assertThrows(Denied::class.java) { tvKey("left+right") }
     }
 
-    @Test fun hdmiRemotesMayHaveVirtualDeviceIds() {
-        assertTrue(isLocalDirection(-1, InputDevice.SOURCE_HDMI, KeyEvent.KEYCODE_DPAD_CENTER))
-        assertTrue(isLocalDirection(7, InputDevice.SOURCE_DPAD, KeyEvent.KEYCODE_DPAD_UP))
-        assertFalse(isLocalDirection(-1, InputDevice.SOURCE_KEYBOARD, KeyEvent.KEYCODE_DPAD_UP))
-        assertFalse(isLocalDirection(-1, InputDevice.SOURCE_DPAD, KeyEvent.KEYCODE_DPAD_DOWN))
-        assertFalse(isLocalDirection(7, InputDevice.SOURCE_HDMI, KeyEvent.KEYCODE_VOLUME_UP))
+    @Test fun shellCommandCapturesStreamsExitCodeAndTruncation() {
+        val ok = runLocalShellCommand("echo hello; echo warn >&2", null, emptyMap(), 5)
+        assertEquals(0, ok.exitCode)
+        assertEquals("hello\n", ok.stdout)
+        assertEquals("warn\n", ok.stderr)
+        assertFalse(ok.truncated)
+
+        val fail = runLocalShellCommand("exit 7", null, emptyMap(), 5)
+        assertEquals(7, fail.exitCode)
+
+        val big = runLocalShellCommand("head -c 140000 /dev/zero | tr '\\0' 'a'", null, emptyMap(), 5)
+        assertEquals(0, big.exitCode)
+        assertTrue(big.truncated)
+        assertEquals(128 * 1024, big.stdout.length)
     }
 
     @Test fun normalizedInputStaysInsideTheDisplay() {

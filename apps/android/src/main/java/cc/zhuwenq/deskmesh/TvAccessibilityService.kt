@@ -10,19 +10,11 @@ import android.graphics.PixelFormat
 import android.net.ConnectivityManager
 import android.net.Network
 import android.view.Gravity
-import android.view.InputDevice
-import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.TextView
 import android.widget.Toast
 import java.lang.ref.WeakReference
-
-internal fun isLocalDirection(deviceId: Int, source: Int, keyCode: Int): Boolean {
-    // AOSP's HDMI-CEC stack reports a virtual keyboard ID even for the TV remote.
-    return (deviceId > 0 || source == InputDevice.SOURCE_HDMI) &&
-        keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER
-}
 
 class TvAccessibilityService : AccessibilityService() {
     companion object {
@@ -81,8 +73,7 @@ class TvAccessibilityService : AccessibilityService() {
     internal fun ensurePersistentSession() {
         val apps = TvApps(this)
         if (!apps.alwaysOn || !apps.sessionWanted || session != null) return
-        val allowed = apps.activeAllowed()
-        if (allowed.isNotEmpty()) start(apps, allowed)
+        start(apps)
     }
 
     internal fun syncKeepAlive() {
@@ -90,9 +81,9 @@ class TvAccessibilityService : AccessibilityService() {
         KeepAliveService.sync(this, session != null && apps.alwaysOn && apps.sessionWanted)
     }
 
-    internal fun start(apps: TvApps, allowed: Set<String>) {
-        if (session != null || allowed.isEmpty()) return
-        val current = RemoteSession(this, apps, allowed)
+    internal fun start(apps: TvApps) {
+        if (session != null) return
+        val current = RemoteSession(this, apps)
         session = current
         current.start { error ->
             if (session === current) {
@@ -135,18 +126,6 @@ class TvAccessibilityService : AccessibilityService() {
         current.close()
         marker?.let { runCatching { getSystemService(WindowManager::class.java)?.removeView(it) } }
         marker = null
-    }
-
-    override fun onKeyEvent(event: KeyEvent): Boolean {
-        // Leave the event available to the user even when it ends the session.
-        if (session != null && !TvApps(this).alwaysOn && event.action == KeyEvent.ACTION_DOWN &&
-            isLocalDirection(event.deviceId, event.source, event.keyCode) &&
-            rootInActiveWindow?.packageName?.toString() != packageName
-        ) {
-            stop()
-            Toast.makeText(this, R.string.session_ended, Toast.LENGTH_SHORT).show()
-        }
-        return false
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit

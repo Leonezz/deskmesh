@@ -123,7 +123,8 @@ try {
   [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
   Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
   Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
-  Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();' -Name 'Win32Fg' -Namespace 'DeskMesh' -ErrorAction SilentlyContinue
+  Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();' -Name 'Win32Fg' -Namespace 'DeskMesh' -ErrorAction SilentlyContinue
+  try { if (-not [DeskMesh.Win32Fg]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][DeskMesh.Win32Fg]::SetProcessDPIAware() } } catch {}
   $hwnd = [DeskMesh.Win32Fg]::GetForegroundWindow()
   $root = if ($hwnd -ne [IntPtr]::Zero) {
     [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
@@ -165,7 +166,13 @@ try {
       enabled = [bool]$cur.IsEnabled
     })
   }
-  ConvertTo-Json -InputObject @($items) -Compress
+  if ($items.Count -eq 0) {
+    '[]'
+  } elseif ($items.Count -eq 1) {
+    '[' + ($items[0] | ConvertTo-Json -Compress) + ']'
+  } else {
+    $items | ConvertTo-Json -Compress
+  }
 } catch {
   '[]'
 }
@@ -291,7 +298,9 @@ except Exception:
 ROLES = {
     "push button": "button",
     "toggle button": "button",
+    "button": "button",
     "text": "edit",
+    "entry": "edit",
     "password text": "edit",
     "check box": "checkbox",
     "radio button": "radiobutton",
@@ -302,22 +311,40 @@ ROLES = {
     "list item": "listitem",
 }
 
+SHELL_APPS = {"mutter-x11-frames", "gnome-shell", "gjs"}
+
 def find_active_window():
     desktop = Atspi.get_desktop(0)
+    active_title = None
+    real_showing = []
     for i in range(desktop.get_child_count()):
         app = desktop.get_child_at_index(i)
         if app is None:
             continue
+        app_name = app.get_name() or ""
+        is_shell = app_name in SHELL_APPS
         for j in range(app.get_child_count()):
             win = app.get_child_at_index(j)
             if win is None:
                 continue
             try:
                 state = win.get_state_set()
-                if state and state.contains(Atspi.StateType.ACTIVE):
-                    return win
+                is_active = bool(state and state.contains(Atspi.StateType.ACTIVE))
+                is_showing = bool(state and state.contains(Atspi.StateType.SHOWING))
+                win_name = win.get_name() or ""
+                if is_active:
+                    if not is_shell:
+                        return win
+                    if win_name and active_title is None:
+                        active_title = win_name
+                if not is_shell and is_showing:
+                    real_showing.append((win_name, win))
             except Exception:
                 pass
+    if active_title:
+        for win_name, win in real_showing:
+            if win_name == active_title:
+                return win
     return None
 
 out = []
@@ -326,7 +353,7 @@ if win is not None:
     stack = [(win, 0)]
     while stack and len(out) < 80:
         el, depth = stack.pop()
-        if depth > 8 or el is None:
+        if depth > 12 or el is None:
             continue
         try:
             role_name = el.get_role_name()
@@ -348,7 +375,7 @@ if win is not None:
                         })
         except Exception:
             pass
-        if depth < 8:
+        if depth < 12:
             try:
                 count = min(el.get_child_count(), 40)
                 for idx in range(count - 1, -1, -1):

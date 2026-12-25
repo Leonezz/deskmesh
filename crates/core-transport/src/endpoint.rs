@@ -62,6 +62,10 @@ pub trait NodeRequestHandler: Send + Sync + 'static {
     ) -> Result<(), String> {
         Ok(())
     }
+
+    fn resolve_transfer_path(&self, remote_path: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(remote_path)
+    }
 }
 
 struct UnconfiguredHandler;

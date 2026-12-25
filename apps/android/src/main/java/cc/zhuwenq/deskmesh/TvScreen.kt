@@ -2,33 +2,41 @@ package cc.zhuwenq.deskmesh
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
-import android.app.KeyguardManager
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
-import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Base64
+import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
-import androidx.annotation.RequiresApi
+import android.view.accessibility.AccessibilityWindowInfo
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.math.roundToInt
 
 internal fun tvKey(key: String): Int = when (key.lowercase().removePrefix("dpad_")) {
     "up" -> AccessibilityService.GLOBAL_ACTION_DPAD_UP
     "down" -> AccessibilityService.GLOBAL_ACTION_DPAD_DOWN
     "left" -> AccessibilityService.GLOBAL_ACTION_DPAD_LEFT
     "right" -> AccessibilityService.GLOBAL_ACTION_DPAD_RIGHT
-    "center", "enter", "ok" -> AccessibilityService.GLOBAL_ACTION_DPAD_CENTER
-    "back" -> AccessibilityService.GLOBAL_ACTION_BACK
+    "center", "enter", "ok", "select" -> AccessibilityService.GLOBAL_ACTION_DPAD_CENTER
+    "back", "escape", "esc" -> AccessibilityService.GLOBAL_ACTION_BACK
     "home" -> AccessibilityService.GLOBAL_ACTION_HOME
-    else -> throw Denied("invalid_key", "Use one TV direction, center, back or home")
+    "recents", "recent", "app_switch" -> AccessibilityService.GLOBAL_ACTION_RECENTS
+    "notifications" -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+    "quick_settings" -> AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
+    "power_dialog" -> AccessibilityService.GLOBAL_ACTION_POWER_DIALOG
+    "lock_screen" -> AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN
+    "all_apps", "apps" -> AccessibilityService.GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS
+    else -> throw Denied(
+        "invalid_key",
+        "Use up, down, left, right, center, back, home, recents, notifications, quick_settings, power_dialog, lock_screen or all_apps",
+    )
 }
 
 internal fun pixel(fraction: Double, size: Int): Float {
@@ -36,65 +44,60 @@ internal fun pixel(fraction: Double, size: Int): Float {
     return (fraction * (size - 1)).toFloat()
 }
 
-/** Calls are serialized on a worker by the Rust handler. Android delivers
- * gesture and screenshot results on the main thread. */
+/** Global multi-window accessibility observer and input dispatcher for Android 13+.
+ * Calls are serialized on a worker by the Rust handler; Android delivers gesture
+ * and screenshot results on the main thread. */
 internal class TvScreen(
     private val service: AccessibilityService,
-    private val allowed: Set<String>,
     private val checkActive: () -> Unit,
 ) {
-    private data class Target(val node: AccessibilityNodeInfo, val label: String, val bounds: Rect)
+    private data class Target(val node: AccessibilityNodeInfo, val bounds: Rect)
     private val targets = mutableMapOf<Int, Target>()
     private var nextId = 1
     private val display get() = service.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
 
-    fun activePackage(): String? = service.rootInActiveWindow?.packageName?.toString()?.takeIf { it in allowed }
+    fun activePackage(): String? = service.rootInActiveWindow?.packageName?.toString()
 
-    private fun root(): AccessibilityNodeInfo {
-        checkActive()
-        val root = service.rootInActiveWindow
-        if (root == null || root.packageName?.toString() !in allowed ||
-            service.getSystemService(KeyguardManager::class.java)!!.isDeviceLocked) {
-            throw Denied("window_not_allowed", "Open a selected app with android_device launch_app")
-        }
-        if (root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { sensitive(it) } == true) {
-            throw Denied("sensitive_window", "Local interaction required")
-        }
-        return root
+    private fun interactiveRoots(): List<AccessibilityNodeInfo> {
+        val roots = service.windows.orEmpty()
+            .sortedByDescending { it.layer }
+            .mapNotNull { win ->
+                val node = win.root ?: return@mapNotNull null
+                if (win.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
+                    node.packageName?.toString() == service.packageName
+                ) {
+                    null
+                } else {
+                    node
+                }
+            }
+        return if (roots.isNotEmpty()) roots else listOfNotNull(service.rootInActiveWindow)
     }
 
-    private fun sensitive(node: AccessibilityNodeInfo) =
-        node.isPassword || (Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)
-
-    @Suppress("DEPRECATION")
-    private fun checked(node: AccessibilityNodeInfo) = if (Build.VERSION.SDK_INT >= 36) {
+    private fun checked(node: AccessibilityNodeInfo) = if (android.os.Build.VERSION.SDK_INT >= 36) {
         node.checked == AccessibilityNodeInfo.CHECKED_STATE_TRUE
     } else {
+        @Suppress("DEPRECATION")
         node.isChecked
     }
 
-    private fun label(node: AccessibilityNodeInfo): String =
+    private fun label(node: AccessibilityNodeInfo): String = if (node.isPassword) {
+        (node.contentDescription ?: node.hintText ?: "").take(256).toString()
+    } else {
         (node.text?.takeIf { it.isNotBlank() } ?: node.contentDescription ?: node.hintText ?: "")
             .take(256).toString()
-
-    private fun sameWindow(before: AccessibilityNodeInfo) {
-        val now = root()
-        if (now.windowId != before.windowId || now.packageName != before.packageName) {
-            throw Denied("window_changed", "The app changed. Observe again")
-        }
     }
 
-    private fun elements(root: AccessibilityNodeInfo, bounds: Rect): JSONArray {
+    private fun elements(roots: List<AccessibilityNodeInfo>, bounds: Rect): JSONArray {
         val result = JSONArray()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
+        for (root in roots) queue.addLast(root)
         val until = SystemClock.uptimeMillis() + 2500
         var visited = 0
-        while (queue.isNotEmpty() && visited++ < 768 && result.length() < 256 &&
+        while (queue.isNotEmpty() && visited++ < 1024 && result.length() < 320 &&
             SystemClock.uptimeMillis() < until) {
             val node = queue.removeFirst()
-            if (node.packageName != root.packageName || sensitive(node)) continue
-            for (i in 0 until minOf(node.childCount, 768 - queue.size)) {
+            for (i in 0 until minOf(node.childCount, 1024 - queue.size)) {
                 node.getChild(i)?.let(queue::addLast)
             }
             if (!node.isVisibleToUser) continue
@@ -103,7 +106,7 @@ internal class TvScreen(
             val rect = Rect().also(node::getBoundsInScreen)
             if (!rect.intersect(bounds)) continue
             val id = nextId++
-            targets[id] = Target(node, label, rect)
+            targets[id] = Target(node, rect)
             val normalized = JSONObject()
                 .put("x", rect.left.toDouble() / bounds.width())
                 .put("y", rect.top.toDouble() / bounds.height())
@@ -119,44 +122,42 @@ internal class TvScreen(
     }
 
     fun observe(request: JSONObject): JSONObject {
-        val root = root()
+        checkActive()
         val mode = request.getString("mode")
         val bounds = display
         targets.clear()
-        val nodes = if (mode == "image") JSONArray() else elements(root, bounds)
+        val nodes = if (mode == "image") JSONArray() else elements(interactiveRoots(), bounds)
         val observation = JSONObject().put("elements", nodes)
             .put("fallback_to_vision", nodes.length() == 0)
             .put("width", bounds.width()).put("height", bounds.height())
         if (mode != "tree") {
-            // On API 33 only whole-display capture exists. Never expose overlays or other apps.
-            if (Build.VERSION.SDK_INT >= 34) {
-                val maxWidth = request.optInt("max_width", 1280).coerceIn(1, 1920)
-                sameWindow(root)
-                capture(root.windowId, maxWidth, observation)
-            } else if (mode == "image") {
-                throw Denied("screenshot_unavailable", "Window capture requires Android 14. Use tree")
-            }
+            val maxWidth = if (request.isNull("max_width")) 1280 else request.optInt("max_width", 1280).coerceIn(1, 1920)
+            checkActive()
+            captureDisplay(maxWidth, observation)
         }
-        sameWindow(root)
+        checkActive()
         return response("observation").put("observation", observation)
     }
 
-    @RequiresApi(34)
-    private fun capture(window: Int, maxWidth: Int, result: JSONObject) {
+    private fun captureDisplay(maxWidth: Int, result: JSONObject) {
         val future = CompletableFuture<AccessibilityService.ScreenshotResult>()
-        service.takeScreenshotOfWindow(window, service.mainExecutor, object : AccessibilityService.TakeScreenshotCallback {
-            override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
-                if (!future.complete(screenshot)) screenshot.hardwareBuffer.close()
-            }
-            override fun onFailure(code: Int) {
-                future.completeExceptionally(Denied("screenshot_unavailable", "Window capture failed ($code). Use tree"))
-            }
-        })
+        service.takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            service.mainExecutor,
+            object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                    if (!future.complete(screenshot)) screenshot.hardwareBuffer.close()
+                }
+                override fun onFailure(code: Int) {
+                    future.completeExceptionally(Denied("screenshot_unavailable", "Display capture failed ($code). Use tree"))
+                }
+            },
+        )
         val shot = try {
             future.get(4, TimeUnit.SECONDS)
         } catch (e: Exception) {
             future.cancel(false)
-            throw e.cause as? Denied ?: Denied("screenshot_timeout", "Window capture timed out")
+            throw e.cause as? Denied ?: Denied("screenshot_timeout", "Display capture timed out")
         }
         val image = shot.hardwareBuffer.use {
             Bitmap.wrapHardwareBuffer(it, shot.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
@@ -177,32 +178,60 @@ internal class TvScreen(
         }
     }
 
+    private fun findEditableFocus(): AccessibilityNodeInfo? {
+        val activeFocus = service.rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (activeFocus != null && activeFocus.isEditable) return activeFocus
+        val roots = interactiveRoots()
+        for (root in roots) {
+            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (focused != null && focused.isEditable) return focused
+        }
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        for (root in roots) queue.addLast(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited++ < 512) {
+            val node = queue.removeFirst()
+            if (node.isVisibleToUser && node.isFocused && node.isEditable) return node
+            for (i in 0 until minOf(node.childCount, 512 - queue.size)) {
+                node.getChild(i)?.let(queue::addLast)
+            }
+        }
+        return null
+    }
+
     fun perform(action: JSONObject): JSONObject {
-        val root = root()
+        checkActive()
         val kind = action.getString("action")
         val ok = when (kind) {
             "hotkey" -> {
                 val keys = action.getJSONArray("keys")
-                if (keys.length() != 1) throw Denied("invalid_key", "Provide exactly one TV key")
-                sameWindow(root)
-                service.performGlobalAction(tvKey(keys.getString(0)))
+                if (keys.length() !in 1..16) {
+                    throw Denied("invalid_key", "Provide 1 to 16 Android keys")
+                }
+                var allOk = true
+                for (i in 0 until keys.length()) {
+                    checkActive()
+                    if (!service.performGlobalAction(tvKey(keys.getString(i)))) allOk = false
+                    if (i + 1 < keys.length()) SystemClock.sleep(80)
+                }
+                allOk
             }
             "type_text" -> {
                 val text = action.getString("text")
-                val input = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                if (text.length > 4096 || input == null || !input.isEditable || sensitive(input) ||
-                    input.packageName != root.packageName || !input.isVisibleToUser) {
-                    throw Denied("no_editable_focus", "Focus an editable, non-password field first")
+                if (text.length > 8192) {
+                    throw Denied("text_too_long", "Text exceeds 8192 characters")
                 }
-                sameWindow(root)
+                val input = findEditableFocus()
+                    ?: throw Denied("no_editable_focus", "Focus an editable input field first")
+                checkActive()
                 input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
                 })
             }
             "click" -> if (!action.isNull("element_id")) {
-                clickElement(root, action.getInt("element_id"))
-            } else gesture(root, action, false)
-            "drag" -> gesture(root, action, true)
+                clickElement(action.getInt("element_id"))
+            } else gesture(action, false)
+            "drag" -> gesture(action, true)
             else -> false
         }
         targets.clear()
@@ -210,55 +239,52 @@ internal class TvScreen(
         return response("ui_action_done").put("ok", true)
     }
 
-    private fun clickElement(root: AccessibilityNodeInfo, id: Int): Boolean {
-        val target = targets[id] ?: throw Denied("stale_element", "Observe the app before clicking")
-        var node = target.node
-        val bounds = Rect()
-        if (!node.refresh() || !node.isVisibleToUser || !node.isEnabled || sensitive(node) ||
-            node.windowId != root.windowId || node.packageName != root.packageName ||
-            label(node) != target.label || !bounds.also(node::getBoundsInScreen).intersect(display) ||
-            bounds != target.bounds) {
-            throw Denied("stale_element", "The element changed. Observe again")
-        }
-        // Text labels are often nested in a clickable TV row.
-        repeat(8) {
-            if (node.windowId != root.windowId || node.packageName != root.packageName || sensitive(node)) return false
-            if (node.isClickable && node.isEnabled) {
-                sameWindow(root)
-                return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    private fun clickElement(id: Int): Boolean {
+        val target = targets[id] ?: throw Denied("stale_element", "Observe the screen before clicking")
+        val root = target.node
+        if (root.refresh() && root.isVisibleToUser && root.isEnabled) {
+            var current: AccessibilityNodeInfo? = root
+            var depth = 0
+            while (current != null && depth++ < 8) {
+                if (current.isClickable && current.isEnabled) {
+                    checkActive()
+                    if (current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                    break
+                }
+                current = current.parent
             }
-            node = node.parent ?: return false
         }
-        return false
+        return dispatchTap(target.bounds.exactCenterX(), target.bounds.exactCenterY())
     }
 
-    private fun gesture(root: AccessibilityNodeInfo, action: JSONObject, drag: Boolean): Boolean {
-        val display = display
+    private fun dispatchTap(rawX: Float, rawY: Float): Boolean {
+        val bounds = display
+        val maxX = (bounds.width() - 1).coerceAtLeast(0).toFloat()
+        val maxY = (bounds.height() - 1).coerceAtLeast(0).toFloat()
+        val x = rawX.coerceIn(0f, maxX)
+        val y = rawY.coerceIn(0f, maxY)
+        val path = Path().apply { moveTo(x, y) }
+        return dispatchPath(path, 60)
+    }
+
+    private fun gesture(action: JSONObject, drag: Boolean): Boolean {
+        val bounds = display
         val path = Path()
-        val window = Rect().also(root::getBoundsInScreen)
-        val area = Rect()
         fun point(prefix: String, start: Boolean) {
-            val x = pixel(action.optDouble(prefix + "x"), display.width())
-            val y = pixel(action.optDouble(prefix + "y"), display.height())
-            if (!window.contains(x.toInt(), y.toInt())) throw Denied("invalid_coordinate", "Outside the app")
-            if (start) area.set(x.toInt(), y.toInt(), x.toInt() + 1, y.toInt() + 1)
-            else area.union(x.toInt(), y.toInt(), x.toInt() + 1, y.toInt() + 1)
+            val x = pixel(action.optDouble(prefix + "x"), bounds.width())
+            val y = pixel(action.optDouble(prefix + "y"), bounds.height())
             if (start) path.moveTo(x, y) else path.lineTo(x, y)
         }
         point(if (drag) "from_" else "", true)
         if (drag) point("to_", false)
+        return dispatchPath(path, if (drag) 400 else 60)
+    }
+
+    private fun dispatchPath(path: Path, durationMs: Long): Boolean {
         val gesture = GestureDescription.Builder().addStroke(
-            GestureDescription.StrokeDescription(path, 0, if (drag) 400 else 60),
+            GestureDescription.StrokeDescription(path, 0, durationMs),
         ).build()
         val done = CompletableFuture<Boolean>()
-        sameWindow(root)
-        // A display gesture could otherwise land on a keyboard or an overlay.
-        val windows = service.windows
-        val app = windows.firstOrNull { it.id == root.windowId }
-            ?: throw Denied("window_changed", "Observe the app again")
-        if (windows.any { it.layer > app.layer && Rect.intersects(area, Rect().also(it::getBoundsInScreen)) }) {
-            throw Denied("window_covered", "Another window covers this area")
-        }
         checkActive()
         val sent = service.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) { done.complete(true) }

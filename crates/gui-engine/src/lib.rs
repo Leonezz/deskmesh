@@ -16,10 +16,11 @@ pub use deskmesh_protocol::{
 };
 pub use guard::GuardedGuiEngine;
 pub use health::{
-    check_platform_environment, command_in_path, is_background_service_active,
-    is_current_process_elevated, is_gui_available, is_macos_accessibility_trusted,
-    is_windows_service_running, request_macos_accessibility_permission,
-    request_macos_screen_recording_permission, spawn_elevated_windows, wayland_restore_token_path,
+    check_platform_environment, command_in_path, enable_linux_accessibility,
+    is_background_service_active, is_current_process_elevated, is_gui_available,
+    is_linux_accessibility_enabled, is_macos_accessibility_trusted, is_windows_service_running,
+    request_macos_accessibility_permission, request_macos_screen_recording_permission,
+    spawn_elevated_windows, wayland_restore_token_path,
 };
 pub use overlay::{
     downscale_and_encode_image, downscale_and_encode_png, draw_set_of_mark_overlay,

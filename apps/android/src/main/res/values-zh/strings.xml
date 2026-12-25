@@ -1,5 +1,5 @@
 <resources>
-    <string name="accessibility_description">仅在你开启的会话内，已配对的电脑可以查看所选应用、截图、输入文字和操作电视。按实体遥控器方向键可停止会话。DeskMesh 无法自行授权。</string>
+    <string name="accessibility_description">仅在你开启的会话内，已配对的电脑可以全局查看整个屏幕、输入、导航、传输文件、安装 APK 并控制任意应用，方便开发、部署与测试。</string>
     <string name="ready">准备就绪</string>
     <string name="needs_service">需要设置</string>
     <string name="running">控制中</string>
@@ -7,42 +7,37 @@
     <string name="paused">主控端已暂停</string>
     <string name="starting">正在启动…</string>
     <string name="pairing_label">配对码</string>
-    <string name="pairing_help">在电脑上打开支持 Android 的 DeskMesh，选择这台电视进行配对。</string>
+    <string name="pairing_help">在电脑上打开 DeskMesh，配对此 Android 设备。</string>
     <string name="pairing_time">%1$d 秒后过期  ·  已配对 %2$d 台</string>
     <string name="paired">已配对 %1$d 台  ·  仅受信任的电脑可以连接</string>
     <string name="device_label">本机</string>
     <string name="offline">未获取到局域网 IPv4 地址</string>
-    <string name="hint">开启会话后，已配对的电脑可以查看和操作你选中的应用。按实体遥控器方向键可随时停止。</string>
-    <string name="hint_read_only">已配对的电脑可以查看屏幕和诊断信息，无法输入或操作应用。</string>
-    <string name="hint_always_on">常驻后台已开启：息屏、按遥控器、重启电视或升级后均自动保持在线，点击「停止会话」可关闭。</string>
+    <string name="hint">开启会话后，已配对的电脑可以全局查看和操作整个 Android 屏幕、传输文件、执行命令并安装 APK 进行测试。</string>
+    <string name="hint_read_only">已配对的电脑可以查看屏幕、已安装应用列表和诊断信息，无法输入、上传文件、执行命令或操作应用。</string>
+    <string name="hint_always_on">常驻后台已开启：息屏、重启设备或升级后均自动保持在线，点击「停止会话」可关闭。</string>
     <string name="setup">请在无障碍设置中启用 DeskMesh 并返回这里。点击「开启会话」后才会接受连接。</string>
     <string name="enable">打开无障碍设置</string>
     <string name="start">开启会话</string>
     <string name="stop">停止会话</string>
     <string name="pair">生成新配对码</string>
-    <string name="apps">可控应用  ·  %1$s</string>
-    <string name="select_apps">选择应用</string>
-    <string name="no_apps">请先安装 Jellyfin 等用户应用。</string>
-    <string name="mode_control">会话模式  ·  查看和控制</string>
+    <string name="mode_control">会话模式  ·  全局控制</string>
     <string name="mode_read_only">会话模式  ·  仅查看</string>
     <string name="shizuku_off">Shizuku  ·  可选设置</string>
     <string name="shizuku_ask">连接 Shizuku</string>
     <string name="shizuku_on">Shizuku  ·  已连接</string>
-    <string name="shizuku_help">可选功能。请先在电视上安装并启动 Shizuku，即可使用音频诊断和重启所选应用功能。</string>
-    <string name="shizuku_permission">授权后，DeskMesh 可以通过 Shizuku 读取音频输出设置，停止并重新打开你选中的应用。无此权限也可使用屏幕控制。</string>
+    <string name="shizuku_help">可选功能。请先在设备上安装并启动 Shizuku，即可开启静默安装 APK、强制停止应用、音频诊断和 ADB shell 命令能力。</string>
+    <string name="shizuku_permission">授权后，DeskMesh 将通过 Shizuku（ADB shell UID 2000）执行静默安装 APK、强制停止应用、诊断和开发测试 shell 命令。</string>
     <string name="shizuku_allow">请求授权</string>
     <string name="shizuku_disconnect">断开 Shizuku</string>
     <string name="forget">取消所有配对</string>
     <string name="forget_confirm">取消所有电脑的配对？下次连接时需重新输入配对码。</string>
     <string name="unavailable">此设备上暂不可用。</string>
-    <string name="allow_apps">允许已配对的电脑操作哪些应用</string>
-    <string name="session_ended">DeskMesh 会话已停止</string>
     <string name="session_marker">●  DeskMesh</string>
     <string name="device_short">v%1$s  ·  Android %2$s  ·  %3$s</string>
     <string name="background_on">常驻后台  ·  已开启</string>
     <string name="background_off">常驻后台  ·  已关闭</string>
     <string name="keepalive_channel">后台常驻节点服务</string>
-    <string name="keepalive_notification">DeskMesh 正在后台保持电视节点在线。</string>
+    <string name="keepalive_notification">DeskMesh 正在后台保持 Android 节点在线。</string>
     <string name="update_check">检查更新</string>
     <string name="update_checking">正在检查更新…</string>
     <string name="update_available_btn">发现新版本 v%1$s  ·  点击更新</string>
@@ -56,8 +51,5 @@
     <string name="update_failed">更新安装失败：%1$s</string>
     <string name="update_installed">DeskMesh 已更新至 v%1$s。</string>
     <string name="error">无法启动 DeskMesh。%1$s</string>
-    <plurals name="multiple_apps">
-        <item quantity="other">%1$s 等 %2$d 个</item>
-    </plurals>
     <string name="discover_error">自动发现不可用，请使用地址配对。</string>
 </resources>

@@ -12,7 +12,7 @@ use deskmesh_gui::{LocalGuiEngine, check_platform_environment};
 use deskmesh_mcp::{IpcMcpBackend, core_tool_specs, serve_stdio, serve_streamable_http};
 use deskmesh_node::{NodeConfig, NodeService, run_desktop_worker};
 use deskmesh_protocol::{
-    DeskMeshPaths, IpcRequest, IpcResponse, NodeId, PROTOCOL_VERSION, PairingCode, PermissionLevel,
+    DeskMeshPaths, IpcRequest, IpcResponse, PROTOCOL_VERSION, PairingCode, PermissionLevel,
     ShellKind,
 };
 use deskmesh_transport::{
@@ -78,6 +78,14 @@ enum Command {
         addr: String,
         /// 6-digit pairing code shown on the target node
         code: String,
+        /// Controller IPC socket/pipe path
+        #[arg(long)]
+        ipc: Option<String>,
+    },
+    /// Remove a paired node from the local Controller trust store
+    Unpair {
+        /// Target node ID or display name
+        node: String,
         /// Controller IPC socket/pipe path
         #[arg(long)]
         ipc: Option<String>,
@@ -291,7 +299,7 @@ async fn main() -> Result<()> {
             service,
         } => {
             let mut config = NodeConfig {
-                node_id: NodeId::new(format!("node-{name}")),
+                node_id: deskmesh_node::derive_node_id(&name),
                 display_name: name,
                 permission: permission.into(),
                 listen_port: port,
@@ -416,6 +424,26 @@ async fn main() -> Result<()> {
                 }
                 Ok(IpcResponse::Error { code, message }) => {
                     anyhow::bail!("pairing failed [{code}]: {message}");
+                }
+                Ok(other) => {
+                    anyhow::bail!("unexpected response from controller: {other:?}");
+                }
+                Err(err) => {
+                    anyhow::bail!(
+                        "could not reach local controller at {ipc_path} ({err}). Start `deskmesh controller` first."
+                    );
+                }
+            }
+        }
+        Command::Unpair { node, ipc } => {
+            let ipc_path = ipc.unwrap_or_else(default_controller_ipc_path);
+            let req = IpcRequest::UnpairNode { node: node.clone() };
+            match ipc_call::<_, IpcResponse>(&ipc_path, &req).await {
+                Ok(IpcResponse::Ack) => {
+                    println!("Unpaired {node}");
+                }
+                Ok(IpcResponse::Error { code, message }) => {
+                    anyhow::bail!("unpair failed [{code}]: {message}");
                 }
                 Ok(other) => {
                     anyhow::bail!("unexpected response from controller: {other:?}");

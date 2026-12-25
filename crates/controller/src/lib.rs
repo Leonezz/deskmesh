@@ -2,7 +2,7 @@ pub mod audit;
 
 pub use audit::{AuditEntry, AuditLog};
 
-use deskmesh_crypto::{FileTrustStore, NodeCertificate, PeerIdentity, TrustStore};
+use deskmesh_crypto::{FileTrustStore, NodeCertificate, PeerIdentity, TrustStore, TrustedPeer};
 use deskmesh_discovery::{
     DiscoveredPeer, DiscoveryBackend, DiscoveryEvent, ManualDiscovery, MdnsDiscovery,
 };
@@ -95,6 +95,10 @@ impl NodeRegistry {
         self.discovered.remove(node_id.as_str());
     }
 
+    pub fn remove_paired(&mut self, node_id: &NodeId) -> Option<NodeInfo> {
+        self.paired.remove(node_id.as_str())
+    }
+
     pub fn get_paired(&self, node: &str) -> Option<NodeInfo> {
         self.paired
             .get(node)
@@ -149,6 +153,11 @@ impl AuditContext {
                 action: "pair_node",
                 node: Some(addr.clone()),
                 base_detail: format!("addr={addr}"),
+            }),
+            IpcRequest::UnpairNode { node } => Some(Self {
+                action: "unpair_node",
+                node: Some(node.clone()),
+                base_detail: format!("unpaired {node}"),
             }),
             IpcRequest::SetEmergencyStop { active } => Some(Self {
                 action: "set_emergency_stop",
@@ -215,11 +224,20 @@ impl AuditContext {
                     base_detail: match operation {
                         AndroidOperation::Status => "status".into(),
                         AndroidOperation::Diagnostics => "diagnostics".into(),
+                        AndroidOperation::ListApps { include_system } => {
+                            format!("list_apps include_system={include_system}")
+                        }
                         AndroidOperation::LaunchApp { package } => {
                             format!("launch_app {}", truncate_summary(package, 160))
                         }
+                        AndroidOperation::StopApp { package } => {
+                            format!("stop_app {}", truncate_summary(package, 160))
+                        }
                         AndroidOperation::RestartApp { package } => {
                             format!("restart_app {}", truncate_summary(package, 160))
+                        }
+                        AndroidOperation::InstallApk { path } => {
+                            format!("install_apk {}", truncate_summary(path, 160))
                         }
                     },
                 }),
@@ -406,27 +424,125 @@ impl ControllerService {
             return;
         }
 
-        let mut reg = self.registry.write().await;
-        for event in events {
-            match event {
-                DiscoveryEvent::PeerFound(peer) => {
-                    if let Some(mut existing) = reg.get_paired(peer.id.as_str()) {
-                        existing.address = Some(peer.addr.to_string());
-                        existing.status = NodeStatus::Online;
-                        reg.upsert_paired(existing);
+        let mut stale_sessions = Vec::new();
+        {
+            let mut reg = self.registry.write().await;
+            for event in events {
+                match event {
+                    DiscoveryEvent::PeerFound(peer) => {
+                        if let Some(mut existing) = reg.get_paired(peer.id.as_str()) {
+                            existing.address = Some(peer.addr.to_string());
+                            existing.status = NodeStatus::Online;
+                            reg.upsert_paired(existing);
+                        } else if !peer.short_fingerprint.is_empty()
+                            && let Ok(trusted) = self.trust_store.list_peers()
+                        {
+                            let matches: Vec<TrustedPeer> = trusted
+                                .into_iter()
+                                .filter(|tp| tp.fingerprint.short() == peer.short_fingerprint)
+                                .collect();
+                            if matches.len() == 1 && matches[0].node_id != peer.id {
+                                let old_peer = &matches[0];
+                                let migrated = TrustedPeer {
+                                    node_id: peer.id.clone(),
+                                    display_name: peer.name.clone(),
+                                    ..old_peer.clone()
+                                };
+                                if self.trust_store.save_peer(migrated).is_ok() {
+                                    let old_info = reg.remove_paired(&old_peer.node_id);
+                                    stale_sessions.push(old_peer.node_id.as_str().to_string());
+                                    reg.upsert_paired(NodeInfo {
+                                        id: peer.id.clone(),
+                                        name: peer.name.clone(),
+                                        os: peer.os,
+                                        arch: peer.arch,
+                                        status: NodeStatus::Online,
+                                        permission: old_info
+                                            .as_ref()
+                                            .map(|n| n.permission)
+                                            .unwrap_or_else(|| initial_permission(peer.os)),
+                                        resolution: old_info.and_then(|n| n.resolution),
+                                        address: Some(peer.addr.to_string()),
+                                        elevated: None,
+                                        gui_available: None,
+                                        shell: None,
+                                    });
+                                    info!(
+                                        old_node_id = %old_peer.node_id,
+                                        new_node_id = %peer.id,
+                                        fp = %peer.short_fingerprint,
+                                        "migrated paired node id by certificate fingerprint"
+                                    );
+                                }
+                            }
+                        }
+                        reg.upsert_discovered(peer);
                     }
-                    reg.upsert_discovered(peer);
-                }
-                DiscoveryEvent::PeerLost(id) => {
-                    reg.remove_discovered(&id);
-                    if let Some(node) = reg.paired.get_mut(id.as_str())
-                        && node.os == OsKind::Android
-                    {
-                        node.status = NodeStatus::Offline;
+                    DiscoveryEvent::PeerLost(id) => {
+                        reg.remove_discovered(&id);
+                        if let Some(node) = reg.paired.get_mut(id.as_str())
+                            && node.os == OsKind::Android
+                        {
+                            node.status = NodeStatus::Offline;
+                        }
                     }
                 }
             }
         }
+        if !stale_sessions.is_empty() {
+            let mut sessions = self.sessions.write().await;
+            for old_id in stale_sessions {
+                sessions.remove(&old_id);
+            }
+        }
+    }
+
+    async fn prune_stale_paired_ids(&self) {
+        let Ok(trusted) = self.trust_store.list_peers() else {
+            return;
+        };
+        let keep: std::collections::HashSet<String> = trusted
+            .into_iter()
+            .map(|tp| tp.node_id.as_str().to_string())
+            .collect();
+        let removed_ids: Vec<String> = {
+            let mut reg = self.registry.write().await;
+            let stale: Vec<NodeId> = reg
+                .paired
+                .keys()
+                .filter(|id| !keep.contains(*id))
+                .map(|id| NodeId::new(id.clone()))
+                .collect();
+            let mut out = Vec::with_capacity(stale.len());
+            for id in stale {
+                reg.remove_paired(&id);
+                out.push(id.as_str().to_string());
+            }
+            out
+        };
+        if !removed_ids.is_empty() {
+            let mut sessions = self.sessions.write().await;
+            for id in removed_ids {
+                sessions.remove(&id);
+            }
+        }
+    }
+
+    /// Remove a paired node from the trust store, registry, and live session pool.
+    pub async fn unpair_node(&self, node: &str) -> Result<NodeInfo, ControllerError> {
+        let info = self
+            .registry
+            .read()
+            .await
+            .get_paired(node)
+            .ok_or_else(|| ControllerError::NodeNotFound(node.to_string()))?;
+        self.trust_store
+            .remove_peer(&info.id)
+            .map_err(|err| ControllerError::Crypto(err.to_string()))?;
+        self.registry.write().await.remove_paired(&info.id);
+        self.sessions.write().await.remove(info.id.as_str());
+        info!(node_id = %info.id, "controller unpaired node");
+        Ok(info)
     }
 
     /// Pair with a remote node over QUIC SPAKE2 and record it in `trusted_peers.json` + registry.
@@ -461,6 +577,7 @@ impl ControllerService {
             shell: None,
         };
 
+        self.prune_stale_paired_ids().await;
         self.registry.write().await.upsert_paired(info.clone());
         // TV permissions belong to the current local session. Pairing is still
         // successful if the TV closes it before we can fetch its metadata.
@@ -589,6 +706,7 @@ impl ControllerService {
                     discovered_count: reg.list_discovered().len(),
                     emergency_stopped: reg.is_emergency_stopped(),
                     ipc_path: self.config.ipc_path.clone(),
+                    pid: Some(std::process::id()),
                 }
             }
             IpcRequest::ListNodes => IpcResponse::Nodes {
@@ -611,6 +729,13 @@ impl ControllerService {
                 Ok(node) => IpcResponse::Paired { node },
                 Err(err) => IpcResponse::Error {
                     code: "pair_failed".to_string(),
+                    message: err.to_string(),
+                },
+            },
+            IpcRequest::UnpairNode { node } => match self.unpair_node(&node).await {
+                Ok(_) => IpcResponse::Ack,
+                Err(err) => IpcResponse::Error {
+                    code: "unpair_failed".to_string(),
                     message: err.to_string(),
                 },
             },
@@ -678,18 +803,6 @@ impl ControllerService {
         remote_path: String,
         overwrite: bool,
     ) -> IpcResponse {
-        if self
-            .registry
-            .read()
-            .await
-            .get_paired(node)
-            .is_some_and(|info| info.os == OsKind::Android)
-        {
-            return IpcResponse::Error {
-                code: "unsupported".into(),
-                message: "Android nodes do not expose the filesystem".into(),
-            };
-        }
         let session = match self.ensure_session(node).await {
             Ok(s) => s,
             Err(err) => {
@@ -728,7 +841,9 @@ impl ControllerService {
         let tv_query = matches!(
             &req,
             ControlRequest::Android {
-                operation: AndroidOperation::Status | AndroidOperation::Diagnostics,
+                operation: AndroidOperation::Status
+                    | AndroidOperation::Diagnostics
+                    | AndroidOperation::ListApps { .. },
             }
         );
         let mut retried = false;
@@ -942,5 +1057,75 @@ mod tests {
         assert!(report.contains("`set_emergency_stop`"));
         assert!(report.contains("`exec_command`"));
         assert!(report.contains("`push_file`"));
+    }
+
+    #[tokio::test]
+    async fn discovery_migrates_paired_node_id_by_unique_fingerprint_and_unpair_removes_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let trust_store =
+            FileTrustStore::load(dir.path().join("trusted_peers.json")).expect("load trust store");
+        let fp = deskmesh_crypto::Fingerprint::new(
+            "778a122301965c8fc39cc586a8fb9402d2386138b4f40fc367fcba7d268598b8",
+        );
+        trust_store
+            .save_peer(TrustedPeer {
+                node_id: NodeId::new("node-local"),
+                display_name: "deskmesh-node".to_string(),
+                fingerprint: fp.clone(),
+                os: OsKind::Windows,
+                arch: Arch::X86_64,
+                paired_at_unix_secs: 1_700_000_000,
+            })
+            .expect("seed old peer");
+
+        let svc = ControllerService::start(ControllerConfig {
+            controller_id: NodeId::new("ctrl-test"),
+            display_name: "ctrl-test".to_string(),
+            ipc_path: dir.path().join("ctrl.sock").display().to_string(),
+            enable_mdns: false,
+            data_dir: dir.path().to_path_buf(),
+        })
+        .expect("start controller");
+
+        let _ = svc
+            .handle_ipc(IpcRequest::AddManualPeer {
+                peer: DiscoveredPeer {
+                    id: NodeId::new("node-deskmesh-node"),
+                    name: "deskmesh-node".to_string(),
+                    os: OsKind::Windows,
+                    arch: Arch::X86_64,
+                    short_fingerprint: fp.short().to_string(),
+                    protocol_version: PROTOCOL_VERSION.to_string(),
+                    addr: "192.0.2.50:48120".parse().unwrap(),
+                },
+            })
+            .await;
+
+        let paired = svc.registry().read().await.list_paired();
+        assert_eq!(paired.len(), 1);
+        assert_eq!(paired[0].id, NodeId::new("node-deskmesh-node"));
+        assert_eq!(paired[0].address.as_deref(), Some("192.0.2.50:48120"));
+        assert_eq!(paired[0].status, NodeStatus::Online);
+
+        let reloaded =
+            FileTrustStore::load(dir.path().join("trusted_peers.json")).expect("reload store");
+        let persisted = reloaded.list_peers().expect("list persisted");
+        assert_eq!(persisted.len(), 1);
+        assert_eq!(persisted[0].node_id, NodeId::new("node-deskmesh-node"));
+
+        let unpair_resp = svc
+            .handle_ipc(IpcRequest::UnpairNode {
+                node: "node-deskmesh-node".to_string(),
+            })
+            .await;
+        assert!(matches!(unpair_resp, IpcResponse::Ack));
+        assert!(svc.registry().read().await.list_paired().is_empty());
+        assert!(
+            FileTrustStore::load(dir.path().join("trusted_peers.json"))
+                .expect("reload after unpair")
+                .list_peers()
+                .expect("list")
+                .is_empty()
+        );
     }
 }

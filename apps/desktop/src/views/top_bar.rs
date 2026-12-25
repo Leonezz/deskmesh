@@ -279,7 +279,28 @@ impl DeskMeshApp {
                                         ))
                                     },
                                 ),
-                        ),
+                        )
+                        .when(self.snapshot.resources.memory_bytes > 0, |info| {
+                            info.child(
+                                h_flex()
+                                    .gap(px(6.))
+                                    .items_center()
+                                    .child(icon(IconName::Gauge, 13., t.muted_foreground))
+                                    .child(
+                                        mono(
+                                            format!(
+                                                "CPU {} · {}",
+                                                self.snapshot.resources.format_cpu(),
+                                                self.snapshot.resources.format_memory(),
+                                            ),
+                                            11.,
+                                            cx,
+                                        )
+                                        .text_color(t.muted_foreground)
+                                        .truncate(),
+                                    ),
+                            )
+                        }),
                 )
             })
             .child(divider(cx))
