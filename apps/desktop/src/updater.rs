@@ -5,7 +5,7 @@ use flate2::read::GzDecoder;
 use serde_json::Value;
 #[cfg(any(unix, test))]
 use std::fs::File;
-#[cfg(any(unix, windows, test))]
+#[cfg(any(unix, test))]
 use std::path::Component;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
