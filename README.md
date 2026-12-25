@@ -186,7 +186,7 @@ The Rust controller discovers nearby devices with mDNS, pairs with a one-time co
 | `push_file`, `pull_file` | Exchange builds and test artifacts |
 | `exec_command`, `process_start`, `process_list`, `process_poll`, `process_kill` | Run a command or manage a process |
 | `screen_observe`, `ui_action` | Inspect the screen or interact with an app |
-| `android_device` | Check a TV session, launch a selected app or run TV diagnostics |
+| `android_device` | Inspect Android status/apps/diagnostics, launch/stop/restart any package, or install an APK |
 | `rollback_snapshot` | Restore a previously configured test VM snapshot |
 
 See [MCP tool definitions](crates/mcp-server/src/lib.rs), [architecture](docs/ARCHITECTURE.md), [protocol](docs/PROTOCOL.md), [packaging and VM setup](docs/PACKAGING.md) and the [roadmap](docs/ROADMAP.md).
@@ -209,9 +209,9 @@ cargo run -p deskmesh-desktop
 
 For a headless build run `cargo build --locked -p deskmesh` and `cargo test --locked --workspace --exclude deskmesh-desktop`.
 
-### Android TV preview
+### Android global dev/test node
 
-Build the [TV node](apps/android) and controller from the same checkout. The APK targets ARM64 devices with Android 13 or later. Window screenshots require Android 14 or later. Use JDK 17, Gradle 8.14.3 and the Android SDK command-line tools with `ANDROID_HOME` set.
+Build the [Android node](apps/android) and controller from the same checkout. The APK targets ARM64 devices with Android 13 or later (whole-display capture works on Android 13+). Use JDK 17, Gradle 8.14.3 and the Android SDK command-line tools with `ANDROID_HOME` set.
 
 ```sh
 rustup target add aarch64-linux-android
@@ -221,12 +221,17 @@ cargo build --locked -p deskmesh
 adb install -r apps/android/build/outputs/apk/debug/DeskMesh-debug.apk
 ```
 
-1. Open DeskMesh on the TV, enable its accessibility service and return to the app. Review the selected apps and mode. Jellyfin for Android TV is selected by default when installed.
-2. Choose **Start session**. Run `target/debug/deskmesh controller` on the computer. In a second terminal, use `target/debug/deskmesh pair <address:port> <code>` with the values shown on the TV. Subsequent sessions remember the computer. **Forget computers** removes trust while the session is stopped.
-3. Connect the agent through `target/debug/deskmesh mcp`. Start with `android_device` and `action="status"`. In control mode, launch an allowed package with `action="launch_app"`. Use `screen_observe` with `mode="tree_and_image"` and `image_content=true` for focus and a PNG, then `ui_action` with `action="hotkey"` and e.g. `keys=["right"]`.
-4. Choose **Stop session** on the TV to disconnect. Turning off the screen also ends the session. Remote access stays off until someone starts another session on the TV.
+1. Open DeskMesh on the Android device, enable its accessibility service and return to the app. Choose **Mode · Global control** (or **View only**).
+2. Choose **Start session**. Run `target/debug/deskmesh controller` on the computer. In a second terminal, use `target/debug/deskmesh pair <address:port> <code>` with the values shown on the device. Subsequent sessions remember the computer. **Forget computers** removes trust while the session is stopped.
+3. Connect the agent through `target/debug/deskmesh mcp`:
+   - `android_device` supports `status` (returns `global_control`, `staging_dir`, `active_package`, `shizuku`), `list_apps`, `launch_app`, `stop_app`, `restart_app`, `install_apk`, and `diagnostics`.
+   - `screen_observe` captures the whole display (`Display.DEFAULT_DISPLAY`) and multi-window UI tree across apps, Settings, Launchers, and system dialogs.
+   - `ui_action` supports element clicks (with coordinate tap fallback), global coordinates/drags, `type_text`, and sequential global keys (`up`, `down`, `left`, `right`, `center`/`enter`/`ok`, `back`, `home`, `recents`, `notifications`, `quick_settings`, `power_dialog`, `lock_screen`, `all_apps`).
+   - `push_file` and `pull_file` transfer APKs, builds, and logs (relative paths resolve under `staging_dir`).
+   - `exec_command` runs shell commands via Shizuku ADB shell (`UID 2000`) when connected, or falls back to the app shell (`/system/bin/sh`).
+4. Choose **Stop session** to disconnect. Enable **Keep running** to stay online across standby, reboots, and updates.
 
-View only mode allows observation and diagnostics. TV nodes reject file transfers, shell commands, process management and VM tools. Optional [Shizuku](https://shizuku.rikka.app/guide/setup/) in ADB mode enables reading the configured Raspberry Pi audio output and restarting selected apps. Start Shizuku and authorize DeskMesh on the TV before starting the session. Shizuku in ADB mode needs to be started again after a reboot.
+View only mode allows screen observation, `list_apps`, `diagnostics`, and `pull_file`, while blocking input, `push_file`, `exec_command`, app lifecycle actions, and APK installs. Optional [Shizuku](https://shizuku.rikka.app/guide/setup/) in ADB mode enables silent APK installs (`pm install -r -t -d -S`), `stop_app`/`restart_app`, audio diagnostics, and ADB shell privileges for `exec_command`. Start Shizuku and authorize DeskMesh locally before starting the session.
 
 ## License
 

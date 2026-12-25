@@ -330,8 +330,10 @@ pub async fn handle_incoming_file_transfer(
         }
     };
 
+    let resolved_path = handler.resolve_transfer_path(&header.remote_path);
+    let resolved_str = resolved_path.to_string_lossy();
     if let Err(reason) = handler
-        .authorize_file_transfer(header.direction, &header.remote_path)
+        .authorize_file_transfer(header.direction, resolved_str.as_ref())
         .await
     {
         match header.direction {
@@ -348,7 +350,7 @@ pub async fn handle_incoming_file_transfer(
 
     match header.direction {
         TransferDirection::Push => {
-            let target = Path::new(&header.remote_path);
+            let target = resolved_path.as_path();
             if target.exists() && !header.overwrite {
                 send_ack(
                     send,
@@ -505,7 +507,7 @@ pub async fn handle_incoming_file_transfer(
             }
         }
         TransferDirection::Pull => {
-            let source = Path::new(&header.remote_path);
+            let source = resolved_path.as_path();
             let mut file = match tokio::fs::File::open(source).await {
                 Ok(f) => f,
                 Err(err) => {

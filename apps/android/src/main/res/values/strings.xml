@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name" translatable="false">DeskMesh</string>
-    <string name="accessibility_description">During a session you start, paired computers can inspect selected apps, take screenshots, type and control the TV. A physical direction key stops the session. DeskMesh never grants itself permissions.</string>
+    <string name="accessibility_description">During a session you start, paired computers can inspect the whole screen, type, navigate, install APKs, transfer files, and control apps globally for development and testing.</string>
     <string name="ready">Ready to start</string>
     <string name="needs_service">Setup required</string>
     <string name="running">Control active</string>
@@ -8,42 +8,37 @@
     <string name="paused">Controller paused</string>
     <string name="starting">Starting…</string>
     <string name="pairing_label">PAIRING CODE</string>
-    <string name="pairing_help">Open DeskMesh on your computer to pair. Use a controller with Android support.</string>
+    <string name="pairing_help">Open DeskMesh on your computer to pair this Android device.</string>
     <string name="pairing_time">Expires in %1$d s  ·  Paired computers (%2$d)</string>
     <string name="paired">Paired computers (%1$d)  ·  Trusted access only</string>
     <string name="device_label">THIS DEVICE</string>
     <string name="offline">No local IPv4 address</string>
-    <string name="hint">Start a session to let paired computers view and control the apps you select. Press a direction key on the physical remote to stop.</string>
-    <string name="hint_read_only">Paired computers can read the screen and diagnostics. Input and app control are disabled.</string>
-    <string name="hint_always_on">Always-on is active: DeskMesh stays online through standby, remote keys, reboots, and updates. Choose Stop session to pause it.</string>
+    <string name="hint">Start a session to let paired computers view and control the whole Android screen, transfer files, run commands, and install APKs for testing.</string>
+    <string name="hint_read_only">Paired computers can read the screen, installed app list, and diagnostics. Input, uploads, commands, and app control are disabled.</string>
+    <string name="hint_always_on">Always-on is active: DeskMesh stays online through standby, reboots, and updates. Choose Stop session to pause it.</string>
     <string name="setup">Enable DeskMesh in Accessibility, then return here. No connection is started until you choose Start.</string>
     <string name="enable">Open Accessibility</string>
     <string name="start">Start session</string>
     <string name="stop">Stop session</string>
     <string name="pair">New pairing code</string>
-    <string name="apps">Apps  ·  %1$s</string>
-    <string name="select_apps">Choose apps</string>
-    <string name="no_apps">Install a user app such as Jellyfin to get started.</string>
-    <string name="mode_control">Mode  ·  View and control</string>
+    <string name="mode_control">Mode  ·  Global control</string>
     <string name="mode_read_only">Mode  ·  View only</string>
     <string name="shizuku_off">Shizuku  ·  Optional setup</string>
     <string name="shizuku_ask">Connect Shizuku</string>
     <string name="shizuku_on">Shizuku  ·  Connected</string>
-    <string name="shizuku_help">Shizuku is optional. Install and start it on the TV to enable audio diagnostics and restarting approved apps.</string>
-    <string name="shizuku_permission">This grants DeskMesh access to Shizuku for reading the configured audio output and stopping an approved app before reopening it. Screen control also works without this permission.</string>
+    <string name="shizuku_help">Shizuku is optional. Install and start it on this device to enable silent APK installs, force-stopping apps, audio diagnostics, and ADB shell commands.</string>
+    <string name="shizuku_permission">This grants DeskMesh access to Shizuku (ADB shell UID 2000) for silent APK installs, force-stopping apps, diagnostics, and shell commands during development and testing.</string>
     <string name="shizuku_allow">Request access</string>
     <string name="shizuku_disconnect">Disconnect Shizuku</string>
     <string name="forget">Forget computers</string>
     <string name="forget_confirm">Remove all paired computers? Each will need a new code to reconnect.</string>
     <string name="unavailable">This option is unavailable on this device.</string>
-    <string name="allow_apps">Apps available to paired computers</string>
-    <string name="session_ended">DeskMesh session stopped</string>
     <string name="session_marker">●  DeskMesh</string>
     <string name="device_short">v%1$s  ·  Android %2$s  ·  %3$s</string>
     <string name="background_on">Keep running  ·  On</string>
     <string name="background_off">Keep running  ·  Off</string>
     <string name="keepalive_channel">Persistent node service</string>
-    <string name="keepalive_notification">Keeping the DeskMesh TV node online in the background.</string>
+    <string name="keepalive_notification">Keeping the DeskMesh Android node online in the background.</string>
     <string name="update_check">Check for updates</string>
     <string name="update_checking">Checking for updates…</string>
     <string name="update_available_btn">Update available (v%1$s)</string>
@@ -57,9 +52,5 @@
     <string name="update_failed">Update failed: %1$s</string>
     <string name="update_installed">DeskMesh updated to v%1$s.</string>
     <string name="error">DeskMesh could not start. %1$s</string>
-    <plurals name="multiple_apps">
-        <item quantity="one">%1$s</item>
-        <item quantity="other">%1$s · %2$d apps total</item>
-    </plurals>
     <string name="discover_error">Discovery unavailable. Pair by address.</string>
 </resources>

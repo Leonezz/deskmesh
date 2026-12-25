@@ -355,14 +355,41 @@ pub enum UiAction {
     },
 }
 
-/// Fixed operations only. Android does not accept executables or command lines.
+/// Android device management operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum AndroidOperation {
     Status,
-    LaunchApp { package: String },
-    RestartApp { package: String },
+    ListApps {
+        #[serde(default)]
+        include_system: bool,
+    },
+    LaunchApp {
+        package: String,
+    },
+    StopApp {
+        package: String,
+    },
+    RestartApp {
+        package: String,
+    },
+    InstallApk {
+        path: String,
+    },
     Diagnostics,
+}
+
+/// Summary of an installed package reported by an Android node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AndroidAppInfo {
+    pub package: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_name: Option<String>,
+    #[serde(default)]
+    pub system: bool,
+    #[serde(default)]
+    pub launchable: bool,
 }
 
 /// Lifecycle state of a managed background process on a DeskMesh node.
@@ -545,6 +572,17 @@ pub enum ControlResponse {
         shizuku: String,
         allowed_packages: Vec<String>,
         active_package: Option<String>,
+        #[serde(default)]
+        global_control: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        staging_dir: Option<String>,
+    },
+    AndroidApps {
+        apps: Vec<AndroidAppInfo>,
+    },
+    AndroidApkInstalled {
+        mode: String,
+        detail: String,
     },
     AndroidDiagnostics {
         audio_device: Option<String>,
@@ -838,5 +876,67 @@ mod tests {
         assert!(ok.is_valid());
         assert!((ok.center().0 - 0.4).abs() < 0.001);
         assert!((ok.center().1 - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn android_status_and_operations_stay_backward_compatible() {
+        let legacy = serde_json::json!({
+            "type": "android_status",
+            "api_level": 34,
+            "read_only": false,
+            "shizuku": "disabled",
+            "allowed_packages": ["org.jellyfin.androidtv"],
+            "active_package": null
+        });
+        let decoded: ControlResponse = serde_json::from_value(legacy).unwrap();
+        assert!(matches!(
+            decoded,
+            ControlResponse::AndroidStatus {
+                global_control: false,
+                staging_dir: None,
+                ..
+            }
+        ));
+
+        for op in [
+            AndroidOperation::ListApps {
+                include_system: true,
+            },
+            AndroidOperation::StopApp {
+                package: "org.jellyfin.androidtv".into(),
+            },
+            AndroidOperation::InstallApk {
+                path: "app-debug.apk".into(),
+            },
+        ] {
+            let encoded = serde_json::to_string(&op).unwrap();
+            let roundtrip: AndroidOperation = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(roundtrip, op);
+        }
+
+        let apps_resp = ControlResponse::AndroidApps {
+            apps: vec![AndroidAppInfo {
+                package: "com.example.app".into(),
+                label: "Example".into(),
+                version_name: Some("1.0.0".into()),
+                system: false,
+                launchable: true,
+            }],
+        };
+        let encoded_apps = serde_json::to_string(&apps_resp).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ControlResponse>(&encoded_apps).unwrap(),
+            apps_resp
+        );
+
+        let installed = ControlResponse::AndroidApkInstalled {
+            mode: "shizuku_silent".into(),
+            detail: "Success".into(),
+        };
+        let encoded_installed = serde_json::to_string(&installed).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ControlResponse>(&encoded_installed).unwrap(),
+            installed
+        );
     }
 }

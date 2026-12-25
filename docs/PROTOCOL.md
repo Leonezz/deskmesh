@@ -99,15 +99,18 @@ Controller / Node Daemon / Desktop Worker 与本机 GPUI 桌面端、CLI、MCP S
 | `process_poll` | 增量读取后台进程输出与状态 | `node`, `process_id`, `since_offset?` | `status`, `output_chunk`, `next_offset`, `exit_code?` |
 | `process_kill` | 终止后台进程 | `node`, `process_id`, `force?` | `terminated` |
 | `screen_observe` | 截图并提取可交互 UI 树 | `node`, `mode` (`image` / `tree` / `tree_and_image`), `max_width?`, `image_content?` | `image_base64?`, `elements[]`（含 `id`, `role`, `label`, `rect` 和可选 `focused`, `selected`） |
-| `android_device` | 查询电视会话、诊断设备、启动或重启获准的应用 | `node`, `action` (`status` / `diagnostics` / `launch_app` / `restart_app`), `package?` | `android_status`、`android_diagnostics` 或 `ack` |
+| `android_device` | 查询 Android 会话、枚举应用、启动/停止/重启任意应用、安装 APK 或诊断设备 | `node`, `action` (`status` / `list_apps` / `launch_app` / `stop_app` / `restart_app` / `install_apk` / `diagnostics`), `package?`, `path?`, `include_system?` | `android_status`、`android_apps`、`android_diagnostics`、`android_apk_installed` 或 `ack` |
 | `ui_action` | 执行 UI 点击、安全文本输入、快捷键、拖拽 | `node`, `action`, `element_id?`, `x?`, `y?`, `text?`, `keys?` | `ok`, `fallback_used?`, `message?` |
 | `rollback_snapshot` | 回滚测试虚拟机至干净快照 | `node`, `provider` (`parallels`/`hyperv`/`proxmox`), `target`, `snapshot` | `provider`, `target`, `snapshot`, `output` |
 
-### Android TV 会话
+### Android 全局开发测试节点
 
-电视端在本地开启会话，锁定应用列表与控制模式。先调用 `android_device(action="status")` 读取 `allowed_packages`、`active_package`、`read_only` 和 `shizuku`。启动和重启时需指定列表内的 `package`。重启应用及查询树莓派音频输出配置需要电视端另行连接 Shizuku。仅查看模式拒绝所有输入和应用控制。电视端拒绝文件、命令、进程和虚拟机工具。
+Android 端在本地开启会话并锁定控制模式（仅查看或全局控制）。先调用 `android_device(action="status")` 读取 `global_control`、`staging_dir`、`active_package`、`read_only` 和 `shizuku`：
 
-`screen_observe` 仅查看所选应用的当前窗口。Android 13 支持元素树，Android 14 起支持窗口截图。传入 `image_content=true` 时，MCP 将 PNG 放进单独的图片内容块，JSON 中不再重复携带图片数据。用 `ui_action(action="hotkey")` 每次发送一个 `up`、`down`、`left`、`right`、`center`、`back` 或 `home` 键。操作后重新观察，再使用新的元素 ID。
+- **全局观察与操控**：`screen_observe` 基于 Android 13+ 全屏截图（`Display.DEFAULT_DISPLAY`）和多窗口无障碍树遍历（覆盖应用、桌面、系统设置、权限弹窗、安装确认界面等，仅掩码密码输入框文本）。`ui_action` 支持元素点击（不支持 `ACTION_CLICK` 时自动退回坐标点击）、全局坐标点击/拖拽、`type_text` 以及最多 16 个顺序全局按键（`up`、`down`、`left`、`right`、`center`/`enter`/`ok`/`select`、`back`/`escape`/`esc`、`home`、`recents`、`notifications`、`quick_settings`、`power_dialog`、`lock_screen`、`all_apps`）。传入 `image_content=true` 时，MCP 将 PNG 放进单独的图片内容块，JSON 中不再重复携带图片数据。
+- **文件传输**：`push_file` / `pull_file` 可直接收发 APK、构建产物与日志；相对路径自动解析至 `staging_dir` 下，绝对路径保持原样。仅查看模式禁止 `push_file`，允许 `pull_file`。
+- **命令执行**：`exec_command` 在已连接 Shizuku 时通过 ADB shell（`UID 2000`）执行 `/system/bin/sh -c`，否则回退至应用进程 shell（工作目录默认 `staging_dir`），单流输出上限 128 KB。
+- **应用管理与 APK 安装**：`list_apps` 可枚举已安装应用（可选 `include_system`）；`launch_app` / `stop_app` / `restart_app` 支持任意包名（停止/重启需连接 Shizuku）；`install_apk` 在连接 Shizuku 时通过 `ParcelFileDescriptor` 流式执行 `pm install -r -t -d -S` 静默安装，未连接时回退至 `PackageInstaller.Session` 并弹出系统确认界面（可结合全局 `screen_observe` / `ui_action` 远程确认）。仅查看模式拒绝所有写入、命令、输入、应用控制和安装操作。托管后台进程（`process_*`）和虚拟机快照（`rollback_snapshot`）仍仅限桌面节点。
 
 ### 典型测试闭环调用序列
 1. `list_nodes()` → 确认 `win-test` / `linux-test` 在线

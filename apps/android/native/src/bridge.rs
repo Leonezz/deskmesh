@@ -56,10 +56,12 @@ fn as_java_string(
 }
 
 #[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_cc_zhuwenq_deskmesh_RemoteSession_nativeStart(
     env: JNIEnv,
     session: JObject,
     directory: JString,
+    staging_dir: JString,
     id: JString,
     name: JString,
     display: JString,
@@ -71,6 +73,7 @@ pub extern "system" fn Java_cc_zhuwenq_deskmesh_RemoteSession_nativeStart(
             return Err("A session is already running".into());
         }
         let directory: String = env.get_string(&directory)?.into();
+        let staging_dir: String = env.get_string(&staging_dir)?.into();
         let id: String = env.get_string(&id)?.into();
         let name = env.get_string(&name)?.into();
         let resolution = env.get_string(&display)?.into();
@@ -86,6 +89,7 @@ pub extern "system" fn Java_cc_zhuwenq_deskmesh_RemoteSession_nativeStart(
             let _enter = runtime.enter();
             AndroidNode::start(
                 Path::new(&directory),
+                Path::new(&staging_dir),
                 NodeId::new(id),
                 name,
                 resolution,

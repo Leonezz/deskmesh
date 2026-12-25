@@ -224,11 +224,20 @@ impl AuditContext {
                     base_detail: match operation {
                         AndroidOperation::Status => "status".into(),
                         AndroidOperation::Diagnostics => "diagnostics".into(),
+                        AndroidOperation::ListApps { include_system } => {
+                            format!("list_apps include_system={include_system}")
+                        }
                         AndroidOperation::LaunchApp { package } => {
                             format!("launch_app {}", truncate_summary(package, 160))
                         }
+                        AndroidOperation::StopApp { package } => {
+                            format!("stop_app {}", truncate_summary(package, 160))
+                        }
                         AndroidOperation::RestartApp { package } => {
                             format!("restart_app {}", truncate_summary(package, 160))
+                        }
+                        AndroidOperation::InstallApk { path } => {
+                            format!("install_apk {}", truncate_summary(path, 160))
                         }
                     },
                 }),
@@ -794,18 +803,6 @@ impl ControllerService {
         remote_path: String,
         overwrite: bool,
     ) -> IpcResponse {
-        if self
-            .registry
-            .read()
-            .await
-            .get_paired(node)
-            .is_some_and(|info| info.os == OsKind::Android)
-        {
-            return IpcResponse::Error {
-                code: "unsupported".into(),
-                message: "Android nodes do not expose the filesystem".into(),
-            };
-        }
         let session = match self.ensure_session(node).await {
             Ok(s) => s,
             Err(err) => {
@@ -844,7 +841,9 @@ impl ControllerService {
         let tv_query = matches!(
             &req,
             ControlRequest::Android {
-                operation: AndroidOperation::Status | AndroidOperation::Diagnostics,
+                operation: AndroidOperation::Status
+                    | AndroidOperation::Diagnostics
+                    | AndroidOperation::ListApps { .. },
             }
         );
         let mut retried = false;

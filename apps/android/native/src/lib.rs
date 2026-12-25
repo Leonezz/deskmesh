@@ -1,5 +1,6 @@
-//! Android uses DeskMesh's authenticated transport without the desktop shell,
-//! VM, clipboard or filesystem backends. The APK owns the session lifetime.
+//! Android uses DeskMesh's authenticated transport with global accessibility
+//! UI control, staging-dir file transfers, shell execution, and APK install.
+//! The APK owns the session lifetime.
 use async_trait::async_trait;
 use deskmesh_crypto::{
     FileTrustStore, NodeCertificate, PairingTicket, PeerIdentity, TrustStore,
@@ -11,7 +12,7 @@ use deskmesh_protocol::{
 };
 use deskmesh_transport::{NodeRequestHandler, QuicNodeServer, TransportConfig};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Semaphore;
@@ -27,6 +28,7 @@ pub trait AndroidUi: Send + Sync + 'static {
 
 struct AndroidHandler {
     info: NodeInfo,
+    staging_dir: PathBuf,
     paused: Arc<AtomicBool>,
     ui: Arc<dyn AndroidUi>,
     available: Arc<Semaphore>,
@@ -41,8 +43,37 @@ fn error(code: &str, message: &str) -> ControlResponse {
 
 #[async_trait]
 impl NodeRequestHandler for AndroidHandler {
-    async fn authorize_file_transfer(&self, _: TransferDirection, _: &str) -> Result<(), String> {
-        Err("Android nodes do not expose the filesystem".into())
+    fn resolve_transfer_path(&self, remote_path: &str) -> PathBuf {
+        let candidate = Path::new(remote_path);
+        if candidate.is_absolute() {
+            return candidate.to_path_buf();
+        }
+        let mut relative = PathBuf::new();
+        for component in candidate.components() {
+            if let Component::Normal(part) = component {
+                relative.push(part);
+            }
+        }
+        if relative.as_os_str().is_empty() {
+            self.staging_dir.join("upload.bin")
+        } else {
+            self.staging_dir.join(relative)
+        }
+    }
+
+    async fn authorize_file_transfer(
+        &self,
+        direction: TransferDirection,
+        _remote_path: &str,
+    ) -> Result<(), String> {
+        if self.paused.load(Ordering::Acquire) {
+            return Err("Remote control is paused".into());
+        }
+        if direction == TransferDirection::Push && self.info.permission == PermissionLevel::ReadOnly
+        {
+            return Err("This Android session is read-only".into());
+        }
+        Ok(())
     }
 
     async fn handle_control(&self, request: ControlRequest) -> ControlResponse {
@@ -70,20 +101,28 @@ impl NodeRequestHandler for AndroidHandler {
             _ if paused => return error("paused", "Remote control is paused"),
             ScreenObserve { .. }
             | Android {
-                operation: AndroidOperation::Status | AndroidOperation::Diagnostics,
+                operation:
+                    AndroidOperation::Status
+                    | AndroidOperation::Diagnostics
+                    | AndroidOperation::ListApps { .. },
             } => {}
             UiAction { .. }
+            | ExecCommand { .. }
             | Android {
-                operation: AndroidOperation::LaunchApp { .. } | AndroidOperation::RestartApp { .. },
+                operation:
+                    AndroidOperation::LaunchApp { .. }
+                    | AndroidOperation::StopApp { .. }
+                    | AndroidOperation::RestartApp { .. }
+                    | AndroidOperation::InstallApk { .. },
             } => {
                 if self.info.permission == PermissionLevel::ReadOnly {
-                    return error("read_only", "This TV session is read-only");
+                    return error("read_only", "This Android session is read-only");
                 }
             }
             _ => return error("unsupported", "Operation unavailable on Android"),
         }
         let Ok(permit) = self.available.clone().try_acquire_owned() else {
-            return error("busy", "Wait for the previous TV operation to finish");
+            return error("busy", "Wait for the previous Android operation to finish");
         };
         let ui = self.ui.clone();
         let paused = self.paused.clone();
@@ -114,8 +153,10 @@ pub struct AndroidNode {
 
 impl AndroidNode {
     /// Must be called in a Tokio runtime. The directory is app-private and excluded from backups.
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         directory: &Path,
+        staging_dir: &Path,
         node_id: NodeId,
         name: String,
         resolution: String,
@@ -123,6 +164,7 @@ impl AndroidNode {
         config: TransportConfig,
         ui: Arc<dyn AndroidUi>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let _ = std::fs::create_dir_all(staging_dir);
         let cert = NodeCertificate::load_or_generate(directory, &node_id)?;
         let trust = Arc::new(FileTrustStore::load(directory.join("trusted_peers.json"))?);
         let identity = PeerIdentity {
@@ -146,14 +188,15 @@ impl AndroidNode {
             },
             resolution: Some(resolution),
             address: None,
-            // The node runs inside the app. The optional Shizuku service only
-            // handles specific maintenance operations and exposes no shell.
+            // The node runs inside the app. When Shizuku is connected, shell
+            // and install commands execute with ADB shell (UID 2000) privileges.
             elevated: Some(false),
             gui_available: Some(true),
-            shell: None,
+            shell: Some("sh".into()),
         };
         let handler = AndroidHandler {
             info,
+            staging_dir: staging_dir.to_path_buf(),
             paused: paused.clone(),
             ui,
             available: Arc::new(Semaphore::new(1)),

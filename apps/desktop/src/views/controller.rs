@@ -498,7 +498,7 @@ impl DeskMeshApp {
                         verified
                             .map(|n| match (n.os, n.permission) {
                                 (OsKind::Android, PermissionLevel::TestMode) => {
-                                    lang.t("查看和控制所选应用", "View and control selected apps")
+                                    lang.t("全局查看和控制", "Global view and control")
                                 }
                                 _ => permission_name(n.permission, lang),
                             })

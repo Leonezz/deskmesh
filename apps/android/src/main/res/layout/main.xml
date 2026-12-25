@@ -45,7 +45,6 @@
                 android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content">
                 <Button android:id="@+id/session" style="@style/Control" />
                 <Button android:id="@+id/new_code" style="@style/Control" android:text="@string/pair" />
-                <Button android:id="@+id/apps" style="@style/Control" />
                 <Button android:id="@+id/mode" style="@style/Control" />
                 <Button android:id="@+id/background" style="@style/Control" />
                 <Button android:id="@+id/shizuku" style="@style/Control" />

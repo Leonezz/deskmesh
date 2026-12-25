@@ -21,9 +21,11 @@ impl AndroidUi for FakeUi {
 async fn tv_pairing_policy_and_local_session_lifetime() {
     let directory = tempfile::tempdir().unwrap();
     let ui = Arc::new(FakeUi::default());
+    let staging = directory.path().join("staging");
     let start = |read_only| {
         AndroidNode::start(
             directory.path(),
+            &staging,
             NodeId::new("tv-01"),
             "Living room".into(),
             "1920x1080".into(),
@@ -80,18 +82,44 @@ async fn tv_pairing_policy_and_local_session_lifetime() {
             package: "org.jellyfin.androidtv".into(),
         },
     };
-    for request in [&action, &restart] {
+    let install = ControlRequest::Android {
+        operation: AndroidOperation::InstallApk {
+            path: "build.apk".into(),
+        },
+    };
+    let exec = ControlRequest::ExecCommand {
+        command: "getprop ro.build.version.release".into(),
+        cwd: None,
+        timeout_secs: None,
+        env: Default::default(),
+        shell: None,
+    };
+    for request in [&action, &restart, &install, &exec] {
         assert!(matches!(session.request(request).await.unwrap(),
             ControlResponse::Error { code, .. } if code == "read_only"));
     }
     let status = ControlRequest::Android {
         operation: AndroidOperation::Status,
     };
+    let list_apps = ControlRequest::Android {
+        operation: AndroidOperation::ListApps {
+            include_system: false,
+        },
+    };
     assert_eq!(
         session.request(&status).await.unwrap(),
         ControlResponse::Ack
     );
-    assert_eq!(ui.0.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        session.request(&list_apps).await.unwrap(),
+        ControlResponse::Ack
+    );
+    let local_ro = directory.path().join("ro-source.apk");
+    std::fs::write(&local_ro, b"apk bytes").unwrap();
+    let ro_ack = session.push_file(&local_ro, "ro.apk", true).await.unwrap();
+    assert!(!ro_ack.ok);
+    assert!(!staging.join("ro.apk").exists());
+    assert_eq!(ui.0.load(Ordering::Relaxed), 2);
     drop(tv);
 
     // Reopening the same app-private directory keeps trust, never a pairing code.
@@ -104,41 +132,31 @@ async fn tv_pairing_policy_and_local_session_lifetime() {
     assert_eq!(info.permission, PermissionLevel::TestMode);
     assert_eq!(info.gui_available, Some(true));
     assert_eq!(info.elevated, Some(false));
-    assert!(info.shell.is_none());
+    assert_eq!(info.shell.as_deref(), Some("sh"));
     assert_eq!(
         session.request(&action).await.unwrap(),
         ControlResponse::Ack
     );
-    let exec = ControlRequest::ExecCommand {
-        command: "blocked".into(),
-        cwd: None,
-        timeout_secs: None,
-        env: Default::default(),
-        shell: None,
-    };
-    for request in [exec, ControlRequest::ProcessList] {
-        assert!(matches!(session.request(&request).await.unwrap(),
-            ControlResponse::Error { code, .. } if code == "unsupported"));
-    }
-    let local = directory.path().join("source");
-    std::fs::write(&local, b"not transferred").unwrap();
-    let remote = directory.path().join("destination");
+    assert_eq!(session.request(&exec).await.unwrap(), ControlResponse::Ack);
     assert!(
-        !session
-            .push_file(&local, remote.to_str().unwrap(), true)
-            .await
-            .unwrap()
-            .ok
+        matches!(session.request(&ControlRequest::ProcessList).await.unwrap(),
+        ControlResponse::Error { code, .. } if code == "unsupported")
     );
-    assert!(!remote.exists());
-    assert!(
-        !session
-            .pull_file(local.to_str().unwrap(), &remote, true)
-            .await
-            .unwrap()
-            .ok
+    let local = directory.path().join("source.apk");
+    std::fs::write(&local, b"sample apk payload").unwrap();
+    let pushed = session.push_file(&local, "build.apk", true).await.unwrap();
+    assert!(pushed.ok, "push_file failed: {:?}", pushed.error);
+    assert_eq!(
+        std::fs::read(staging.join("build.apk")).unwrap(),
+        b"sample apk payload"
     );
-    assert!(!remote.exists());
+    let pulled_dest = directory.path().join("pulled.apk");
+    let pulled = session
+        .pull_file("build.apk", &pulled_dest, true)
+        .await
+        .unwrap();
+    assert!(pulled.ok, "pull_file failed: {:?}", pulled.error);
+    assert_eq!(std::fs::read(&pulled_dest).unwrap(), b"sample apk payload");
     session
         .request(&ControlRequest::TriggerKillSwitch)
         .await
@@ -157,7 +175,7 @@ async fn tv_pairing_policy_and_local_session_lifetime() {
         session.request(&action).await.unwrap(),
         ControlResponse::Ack
     );
-    assert_eq!(ui.0.load(Ordering::Relaxed), 3);
+    assert_eq!(ui.0.load(Ordering::Relaxed), 5);
 }
 
 #[cfg(not(target_os = "android"))]
@@ -180,6 +198,7 @@ async fn paired_tv(
     .unwrap();
     let tv = AndroidNode::start(
         &dir.join("tv"),
+        &dir.join("tv-staging"),
         NodeId::new("android-test"),
         "Android".into(),
         "1920x1080".into(),
@@ -204,7 +223,7 @@ async fn paired_tv(
 
 #[cfg(not(target_os = "android"))]
 #[tokio::test]
-async fn controller_reports_the_tv_policy_and_blocks_files_before_opening_them() {
+async fn controller_reports_android_policy_and_transfers_files() {
     use deskmesh_protocol::{IpcRequest, IpcResponse};
 
     let dir = tempfile::tempdir().unwrap();
@@ -214,7 +233,7 @@ async fn controller_reports_the_tv_policy_and_blocks_files_before_opening_them()
     assert_eq!(node.os, OsKind::Android);
     assert_eq!(node.gui_available, Some(true));
     assert_eq!(node.elevated, Some(false));
-    assert!(node.shell.is_none());
+    assert_eq!(node.shell.as_deref(), Some("sh"));
 
     let push = IpcRequest::PushFile {
         node: node.name.clone(),
@@ -223,7 +242,7 @@ async fn controller_reports_the_tv_policy_and_blocks_files_before_opening_them()
         overwrite: false,
     };
     let result = controller.handle_ipc(push.clone()).await;
-    assert!(matches!(result, IpcResponse::Error { code, .. } if code == "unsupported"));
+    assert!(matches!(result, IpcResponse::Error { code, .. } if code == "push_failed"));
     controller
         .handle_ipc(IpcRequest::SetEmergencyStop { active: true })
         .await;
@@ -246,6 +265,36 @@ async fn controller_reports_the_tv_policy_and_blocks_files_before_opening_them()
             response: ControlResponse::Ack
         }
     ));
+
+    let rw_dir = tempfile::tempdir().unwrap();
+    let (rw_controller, _rw_tv, rw_node) =
+        paired_tv(rw_dir.path(), false, Arc::new(FakeUi::default())).await;
+    let src = rw_dir.path().join("app.apk");
+    let dst = rw_dir.path().join("app-pulled.apk");
+    std::fs::write(&src, b"hello android").unwrap();
+    assert!(matches!(
+        rw_controller
+            .handle_ipc(IpcRequest::PushFile {
+                node: rw_node.name.clone(),
+                local_path: src.to_string_lossy().into_owned(),
+                remote_path: "app.apk".to_owned(),
+                overwrite: true,
+            })
+            .await,
+        IpcResponse::FileTransferred { result } if result.ok
+    ));
+    assert!(matches!(
+        rw_controller
+            .handle_ipc(IpcRequest::PullFile {
+                node: rw_node.name.clone(),
+                remote_path: "app.apk".to_owned(),
+                local_path: dst.to_string_lossy().into_owned(),
+                overwrite: true,
+            })
+            .await,
+        IpcResponse::FileTransferred { result } if result.ok
+    ));
+    assert_eq!(std::fs::read(&dst).unwrap(), b"hello android");
 }
 
 #[cfg(not(target_os = "android"))]
@@ -280,7 +329,19 @@ async fn controller_retries_interrupted_tv_queries_without_replaying_actions() {
         (android(AndroidOperation::Status), true),
         (android(AndroidOperation::Diagnostics), true),
         (
+            android(AndroidOperation::ListApps {
+                include_system: false,
+            }),
+            true,
+        ),
+        (
             android(AndroidOperation::LaunchApp {
+                package: "org.jellyfin.androidtv".into(),
+            }),
+            false,
+        ),
+        (
+            android(AndroidOperation::StopApp {
                 package: "org.jellyfin.androidtv".into(),
             }),
             false,
@@ -289,6 +350,22 @@ async fn controller_retries_interrupted_tv_queries_without_replaying_actions() {
             android(AndroidOperation::RestartApp {
                 package: "org.jellyfin.androidtv".into(),
             }),
+            false,
+        ),
+        (
+            android(AndroidOperation::InstallApk {
+                path: "app.apk".into(),
+            }),
+            false,
+        ),
+        (
+            ControlRequest::ExecCommand {
+                command: "id".into(),
+                cwd: None,
+                timeout_secs: None,
+                env: Default::default(),
+                shell: None,
+            },
             false,
         ),
         (
