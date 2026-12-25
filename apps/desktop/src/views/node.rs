@@ -57,6 +57,16 @@ fn check_copy(item: &PlatformCheckItem, lang: Language) -> (&str, &str) {
                     "默认构建使用 xdotool，仅对 XWayland 窗口生效；完整输入控制建议切换 Xorg。",
                 );
             }
+            "Linux Desktop Accessibility (AT-SPI2)" => {
+                return (
+                    "桌面无障碍 (AT-SPI2)",
+                    if ready {
+                        "已开启 AT-SPI2 无障碍总线，可读取 GTK4/Qt/浏览器界面元素。"
+                    } else {
+                        "GNOME 无障碍总线未开启，GTK4/Qt 应用不会暴露界面元素树。"
+                    },
+                );
+            }
             "Linux Display Session" => {
                 return (
                     "图形会话",
@@ -105,6 +115,7 @@ fn fix_button_label(action: CheckFixAction, lang: Language) -> &'static str {
             lang.t("前往授权", "Grant access")
         }
         CheckFixAction::AuthorizeWaylandPortal => lang.t("授权截图", "Authorize"),
+        CheckFixAction::EnableLinuxAccessibility => lang.t("一键开启", "Enable"),
         CheckFixAction::RelaunchElevatedWindows => lang.t("以管理员重启", "Run as Admin"),
         CheckFixAction::InstallBackgroundService => lang.t("安装后台服务", "Install service"),
     }

@@ -352,6 +352,72 @@ pub fn request_macos_accessibility_permission() {
     }
 }
 
+/// Check whether GNOME's `toolkit-accessibility` setting is enabled on Linux.
+///
+/// Returns `true` on non-GNOME desktops where the schema is absent or `gsettings` is unavailable.
+pub fn is_linux_accessibility_enabled() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if !command_in_path("gsettings") {
+            return true;
+        }
+        let mut cmd = std::process::Command::new("gsettings");
+        cmd.args([
+            "get",
+            "org.gnome.desktop.interface",
+            "toolkit-accessibility",
+        ]);
+        for (k, v) in crate::platform::discover_linux_gui_env() {
+            cmd.env(k, v);
+        }
+        let Ok(output) = cmd.output() else {
+            return true;
+        };
+        if !output.status.success() {
+            return true;
+        }
+        String::from_utf8_lossy(&output.stdout).trim() != "false"
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Enable GNOME's `toolkit-accessibility` setting on Linux so GTK4/Qt/browser UI trees are exposed.
+pub fn enable_linux_accessibility() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut cmd = std::process::Command::new("gsettings");
+        cmd.args([
+            "set",
+            "org.gnome.desktop.interface",
+            "toolkit-accessibility",
+            "true",
+        ]);
+        for (k, v) in crate::platform::discover_linux_gui_env() {
+            cmd.env(k, v);
+        }
+        let output = cmd
+            .output()
+            .map_err(|err| format!("Failed to run gsettings: {err}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            Err(if stderr.trim().is_empty() {
+                format!("gsettings exited with {}", output.status)
+            } else {
+                stderr.trim().to_string()
+            })
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("Linux accessibility toggle is only supported on Linux".to_string())
+    }
+}
+
 /// Return whether a DeskMesh background node service appears installed/active on this host.
 pub fn is_background_service_active() -> bool {
     #[cfg(target_os = "windows")]
@@ -491,6 +557,24 @@ pub fn check_platform_environment() -> Vec<PlatformCheckItem> {
                     .to_string(),
                 status: CheckStatus::Warning,
                 fix_action: None,
+            });
+        }
+        if session.eq_ignore_ascii_case("x11") || session.eq_ignore_ascii_case("wayland") {
+            let a11y_ok = is_linux_accessibility_enabled();
+            items.push(PlatformCheckItem {
+                title: "Linux Desktop Accessibility (AT-SPI2)".to_string(),
+                detail: if a11y_ok {
+                    "AT-SPI2 accessibility bus is enabled for GTK4/Qt/browser UI trees.".to_string()
+                } else {
+                    "GNOME toolkit-accessibility is disabled; GTK4/Qt apps will not expose UI elements."
+                        .to_string()
+                },
+                status: if a11y_ok {
+                    CheckStatus::Ok
+                } else {
+                    CheckStatus::ActionRequired
+                },
+                fix_action: (!a11y_ok).then_some(CheckFixAction::EnableLinuxAccessibility),
             });
         }
     }

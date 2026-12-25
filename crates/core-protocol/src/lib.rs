@@ -402,6 +402,7 @@ pub enum CheckFixAction {
     RequestMacScreenRecording,
     RequestMacAccessibility,
     AuthorizeWaylandPortal,
+    EnableLinuxAccessibility,
     RelaunchElevatedWindows,
     InstallBackgroundService,
 }

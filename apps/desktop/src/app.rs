@@ -864,6 +864,13 @@ impl DeskMeshApp {
                 });
                 cx.notify();
             }
+            CheckFixAction::EnableLinuxAccessibility => {
+                if let Err(err) = deskmesh_gui::enable_linux_accessibility() {
+                    self.node_error = Some(err);
+                }
+                self.refresh();
+                cx.notify();
+            }
             CheckFixAction::InstallBackgroundService => {
                 let backend = self.backend.clone();
                 let tx = self.event_tx.clone();
