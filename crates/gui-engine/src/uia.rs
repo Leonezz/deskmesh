@@ -123,7 +123,8 @@ try {
   [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
   Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
   Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
-  Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();' -Name 'Win32Fg' -Namespace 'DeskMesh' -ErrorAction SilentlyContinue
+  Add-Type -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();' -Name 'Win32Fg' -Namespace 'DeskMesh' -ErrorAction SilentlyContinue
+  try { if (-not [DeskMesh.Win32Fg]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][DeskMesh.Win32Fg]::SetProcessDPIAware() } } catch {}
   $hwnd = [DeskMesh.Win32Fg]::GetForegroundWindow()
   $root = if ($hwnd -ne [IntPtr]::Zero) {
     [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)

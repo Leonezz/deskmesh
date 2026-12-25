@@ -577,6 +577,9 @@ pub enum IpcRequest {
         addr: String,
         code: String,
     },
+    UnpairNode {
+        node: String,
+    },
     SetEmergencyStop {
         active: bool,
     },

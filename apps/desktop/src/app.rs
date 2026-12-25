@@ -55,6 +55,7 @@ enum BackendEvent {
     SnapshotTimeout,
     Monitor(MonitorEvent),
     PairResult(Result<NodeInfo, String>),
+    UnpairResult(NodeId, Result<(), String>),
     InspectResult(NodeId, Result<NodeInfo, String>),
     NodeResult(Result<(), String>),
     StopResult(Result<(), String>),
@@ -92,6 +93,9 @@ pub struct DeskMeshApp {
     pub paired_name: Option<String>,
     pub pending_inspection: Option<NodeId>,
     pub inspection: Option<Result<Inspection, String>>,
+    pub confirm_unpair: Option<NodeId>,
+    pub unpairing: Option<NodeId>,
+    pub unpair_error: Option<String>,
     pub node_pending: Option<NodeAction>,
     pub startup_permission: PermissionLevel,
     pub node_error: Option<String>,
@@ -266,6 +270,9 @@ impl DeskMeshApp {
             paired_name: None,
             pending_inspection: None,
             inspection: None,
+            confirm_unpair: None,
+            unpairing: None,
+            unpair_error: None,
             node_pending: None,
             startup_permission: PermissionLevel::TestMode,
             node_error: None,
@@ -474,6 +481,25 @@ impl DeskMeshApp {
                     }
                 }
             }
+            BackendEvent::UnpairResult(id, result) => {
+                self.unpairing = None;
+                match result {
+                    Ok(()) => {
+                        if self.confirm_unpair.as_ref() == Some(&id) {
+                            self.confirm_unpair = None;
+                        }
+                        self.unpair_error = None;
+                        self.inspection = None;
+                        if self.selected_node_id.as_ref() == Some(&id) {
+                            self.selected_node_id = None;
+                        }
+                        self.refresh();
+                    }
+                    Err(message) => {
+                        self.unpair_error = Some(message);
+                    }
+                }
+            }
             BackendEvent::InspectResult(id, result) => {
                 self.pending_inspection = None;
                 if self.selected_node().is_some_and(|node| node.id == id) {
@@ -554,6 +580,8 @@ impl DeskMeshApp {
         self.selected_node_id = Some(id);
         self.adding = false;
         self.inspection = None;
+        self.confirm_unpair = None;
+        self.unpair_error = None;
         self.paired_name = None;
     }
 
@@ -654,6 +682,23 @@ impl DeskMeshApp {
                 .await
                 .map(|reading| reading.info);
             let _ = tx.send(BackendEvent::InspectResult(id, result));
+        });
+        cx.notify();
+    }
+
+    pub fn unpair_selected_node(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        if self.unpairing.is_some() {
+            return;
+        }
+        self.unpair_error = None;
+        self.unpairing = Some(id.clone());
+        let backend = self.backend.clone();
+        let tx = self.event_tx.clone();
+        self.runtime.spawn(async move {
+            let result = timeout(Duration::from_secs(15), backend.unpair_node(&id))
+                .await
+                .unwrap_or_else(|_| Err("Unpair request timed out".to_string()));
+            let _ = tx.send(BackendEvent::UnpairResult(id, result));
         });
         cx.notify();
     }

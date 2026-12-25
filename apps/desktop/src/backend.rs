@@ -455,6 +455,23 @@ impl DesktopBackend {
         }
     }
 
+    pub async fn unpair_node(&self, id: &NodeId) -> Result<(), String> {
+        let _ = self.controller_status().await;
+        match ipc_call::<_, IpcResponse>(
+            &self.controller_ipc,
+            &IpcRequest::UnpairNode {
+                node: id.to_string(),
+            },
+        )
+        .await
+        {
+            Ok(IpcResponse::Ack) => Ok(()),
+            Ok(IpcResponse::Error { message, .. }) => Err(message),
+            Ok(_) => Err("Unexpected controller response".into()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
     pub async fn query_node(
         &self,
         id: &NodeId,

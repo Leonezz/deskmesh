@@ -154,6 +154,59 @@ mod tests {
     }
 
     #[test]
+    fn trust_store_replaces_same_fingerprint_and_dedups_on_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("trusted_peers.json");
+        let fp =
+            Fingerprint::new("778a122301965c8fc39cc586a8fb9402d2386138b4f40fc367fcba7d268598b8");
+
+        let older = TrustedPeer {
+            node_id: NodeId::new("node-local"),
+            display_name: "deskmesh-node".to_string(),
+            fingerprint: fp.clone(),
+            os: OsKind::Windows,
+            arch: Arch::X86_64,
+            paired_at_unix_secs: 1_700_000_001,
+        };
+        let newer = TrustedPeer {
+            node_id: NodeId::new("node-deskmesh-node"),
+            display_name: "deskmesh-node".to_string(),
+            fingerprint: fp.clone(),
+            os: OsKind::Windows,
+            arch: Arch::X86_64,
+            paired_at_unix_secs: 1_700_000_002,
+        };
+
+        // Pre-populate duplicate fingerprint entries on disk to verify load self-heals.
+        std::fs::write(
+            &path,
+            serde_json::to_vec_pretty(&vec![older.clone(), newer.clone()]).expect("json"),
+        )
+        .expect("write duplicates");
+
+        let store = FileTrustStore::load(&path).expect("load dedup");
+        let peers = store.list_peers().expect("list");
+        assert_eq!(peers, vec![newer.clone()]);
+
+        // Re-reading from disk confirms the deduplicated file was persisted.
+        let disk_peers: Vec<TrustedPeer> =
+            serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
+        assert_eq!(disk_peers, vec![newer]);
+
+        // Saving a peer with the same fingerprint under a third ID replaces the old entry.
+        let renamed = TrustedPeer {
+            node_id: NodeId::new("node-win-renamed"),
+            display_name: "win-renamed".to_string(),
+            fingerprint: fp,
+            os: OsKind::Windows,
+            arch: Arch::X86_64,
+            paired_at_unix_secs: 1_700_000_003,
+        };
+        store.save_peer(renamed.clone()).expect("save renamed");
+        assert_eq!(store.list_peers().expect("list after save"), vec![renamed]);
+    }
+
+    #[test]
     fn spake2_pairing_happy_path() {
         let code = generate_pairing_code();
         let now = 1_700_000_000;

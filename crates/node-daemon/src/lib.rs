@@ -64,10 +64,22 @@ pub struct NodeConfig {
     pub data_dir: PathBuf,
 }
 
+/// Derive a canonical `node-*` identifier from a display name without double-prefixing.
+pub fn derive_node_id(name: &str) -> NodeId {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        NodeId::new("node-deskmesh-node")
+    } else if trimmed.starts_with("node-") {
+        NodeId::new(trimmed)
+    } else {
+        NodeId::new(format!("node-{trimmed}"))
+    }
+}
+
 impl Default for NodeConfig {
     fn default() -> Self {
         Self {
-            node_id: NodeId::new("node-local"),
+            node_id: derive_node_id("deskmesh-node"),
             display_name: "deskmesh-node".to_string(),
             permission: PermissionLevel::TestMode,
             listen_port: deskmesh_discovery::DEFAULT_QUIC_PORT,
@@ -705,5 +717,19 @@ mod tests {
         }
 
         svc.shutdown();
+    }
+
+    #[test]
+    fn default_node_id_matches_cli_derivation() {
+        assert_eq!(
+            NodeConfig::default().node_id,
+            derive_node_id("deskmesh-node")
+        );
+        assert_eq!(
+            derive_node_id("deskmesh-node"),
+            NodeId::new("node-deskmesh-node")
+        );
+        assert_eq!(derive_node_id("node-lab-1"), NodeId::new("node-lab-1"));
+        assert_eq!(derive_node_id("  "), NodeId::new("node-deskmesh-node"));
     }
 }
