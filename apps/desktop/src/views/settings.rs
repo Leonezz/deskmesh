@@ -477,6 +477,82 @@ impl DeskMeshApp {
         card
     }
 
+    fn resource_usage(&self, pad: f32, cx: &Context<Self>) -> Div {
+        let lang = self.lang;
+        let t = cx.theme();
+        let usage = self.snapshot.resources;
+        let scope = if usage.process_count > 1 {
+            if lang == Language::Chinese {
+                format!("桌面端 + 后台服务（共 {} 个进程）", usage.process_count)
+            } else {
+                format!(
+                    "Desktop app + background service ({} processes)",
+                    usage.process_count
+                )
+            }
+        } else if self.snapshot.controller.embedded || self.snapshot.node.embedded {
+            lang.t(
+                "桌面端进程（含内嵌服务）",
+                "Desktop app (incl. embedded services)",
+            )
+            .to_string()
+        } else {
+            lang.t("桌面端进程", "Desktop app process").to_string()
+        };
+        let stat = |label: &'static str, value: String| {
+            v_flex()
+                .min_w(px(96.))
+                .px(px(14.))
+                .py(px(8.))
+                .gap(px(2.))
+                .rounded(px(9.))
+                .bg(t.muted)
+                .child(text(label, 11., t.muted_foreground))
+                .child(mono(value, 15., cx).font_weight(FontWeight::MEDIUM))
+        };
+        let ram = if usage.memory_bytes > 0 {
+            usage.format_memory()
+        } else {
+            "—".to_string()
+        };
+        panel(cx)
+            .p(px(pad))
+            .gap(px(14.))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(section(
+                        IconName::Gauge,
+                        lang.t("资源占用", "Resource usage"),
+                        cx,
+                    ))
+                    .child(muted(scope, cx)),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(18.))
+                    .child(row_label(
+                        lang.t("DeskMesh 自身占用", "DeskMesh usage"),
+                        lang.t(
+                            "仅统计 DeskMesh 自身进程，每 2 秒采样一次。",
+                            "Samples only DeskMesh processes every 2 seconds.",
+                        ),
+                        cx,
+                    ))
+                    .child(
+                        h_flex()
+                            .gap(px(10.))
+                            .flex_shrink_0()
+                            .child(stat("CPU", usage.format_cpu()))
+                            .child(stat("RAM", ram)),
+                    ),
+            )
+    }
+
     pub fn render_settings_view(&self, width: f32, cx: &Context<Self>) -> Div {
         let lang = self.lang;
         let t = cx.theme();
@@ -706,6 +782,7 @@ impl DeskMeshApp {
                     }))));
         content
             .child(self.software_update(pad, cx))
+            .child(self.resource_usage(pad, cx))
             .child(general)
             .child(monitoring)
             .child(privacy)

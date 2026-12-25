@@ -697,6 +697,7 @@ impl ControllerService {
                     discovered_count: reg.list_discovered().len(),
                     emergency_stopped: reg.is_emergency_stopped(),
                     ipc_path: self.config.ipc_path.clone(),
+                    pid: Some(std::process::id()),
                 }
             }
             IpcRequest::ListNodes => IpcResponse::Nodes {

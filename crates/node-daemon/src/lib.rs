@@ -598,6 +598,7 @@ impl NodeService {
                     pairing_expires_at: active.map(|(_, exp)| exp),
                     kill_switch_active: self.policy.kill_switch().is_triggered(),
                     paired_count,
+                    pid: Some(std::process::id()),
                 }
             }
             NodeIpcRequest::RegeneratePairingCode => {

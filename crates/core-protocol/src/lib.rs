@@ -620,6 +620,8 @@ pub enum IpcResponse {
         discovered_count: usize,
         emergency_stopped: bool,
         ipc_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pid: Option<u32>,
     },
     Nodes {
         nodes: Vec<NodeInfo>,
@@ -665,6 +667,8 @@ pub enum NodeIpcResponse {
         pairing_expires_at: Option<u64>,
         kill_switch_active: bool,
         paired_count: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pid: Option<u32>,
     },
     PairingCode {
         code: String,

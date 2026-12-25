@@ -284,6 +284,7 @@ mod tests {
                         discovered_count: 2,
                         emergency_stopped: false,
                         ipc_path: "test".to_string(),
+                        pid: None,
                     },
                     _ => IpcResponse::Ack,
                 }
