@@ -1,8 +1,22 @@
 use super::*;
 use crate::app::DeskMeshApp;
 use crate::preferences::{Appearance, Interval, Preferences, SaveState};
+use crate::updater::{AppUpdateState, CURRENT_VERSION, InstallStage};
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::FluentBuilder as _;
+
+fn format_bytes(bytes: u64) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    const KIB: f64 = 1024.0;
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / MIB)
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
 
 fn theme_preview(appearance: Appearance) -> Div {
     let light = appearance != Appearance::Dark;
@@ -126,6 +140,341 @@ impl DeskMeshApp {
             );
         }
         group
+    }
+
+    fn software_update(&self, pad: f32, cx: &Context<Self>) -> Div {
+        let lang = self.lang;
+        let t = cx.theme();
+        let current_line = format!(
+            "DeskMesh v{CURRENT_VERSION}  ·  {}",
+            self.install_kind.label(lang)
+        );
+        let badge = match &self.update {
+            AppUpdateState::Idle => None,
+            AppUpdateState::Checking => {
+                Some(status(lang.t("正在检查…", "Checking…"), t.muted_foreground))
+            }
+            AppUpdateState::UpToDate { .. } => {
+                Some(status(lang.t("已是最新版本", "Up to date"), t.success))
+            }
+            AppUpdateState::Available(release) => Some(status(
+                if lang == Language::Chinese {
+                    format!("发现新版本 v{}", release.version)
+                } else {
+                    format!("Update v{} available", release.version)
+                },
+                t.link,
+            )),
+            AppUpdateState::Installing { .. } => {
+                Some(status(lang.t("正在更新…", "Updating…"), t.link))
+            }
+            AppUpdateState::ReadyToRestart { .. } => {
+                Some(status(lang.t("待重启生效", "Restart required"), t.warning))
+            }
+            AppUpdateState::Failed { .. } => {
+                Some(status(lang.t("更新失败", "Update failed"), t.danger))
+            }
+        };
+
+        let mut card = panel(cx).p(px(pad)).gap(px(16.)).child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(section(
+                    IconName::PackageCheck,
+                    lang.t("软件更新", "Software update"),
+                    cx,
+                ))
+                .when_some(badge, |row, item| row.child(item)),
+        );
+
+        match &self.update {
+            AppUpdateState::Idle | AppUpdateState::Checking | AppUpdateState::UpToDate { .. } => {
+                let checking = matches!(self.update, AppUpdateState::Checking);
+                let hint = match &self.update {
+                    AppUpdateState::UpToDate { checked_version } => {
+                        if lang == Language::Chinese {
+                            format!("当前已运行最新版本（v{checked_version}）。")
+                        } else {
+                            format!("You are running the latest version (v{checked_version}).")
+                        }
+                    }
+                    _ => lang
+                        .t(
+                            "从 GitHub Releases 检查更新，校验 SHA-256 后自动安装并重启。",
+                            "Check GitHub Releases, verify SHA-256, install, and restart.",
+                        )
+                        .to_string(),
+                };
+                card = card.child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(4.))
+                                .child(title(current_line, 14., cx))
+                                .child(muted(hint, cx)),
+                        )
+                        .child(
+                            Button::new("check-updates")
+                                .outline()
+                                .icon(IconName::RefreshCw)
+                                .label(lang.t("检查更新", "Check for updates"))
+                                .loading(checking)
+                                .disabled(checking)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.check_for_updates(cx);
+                                })),
+                        ),
+                );
+            }
+            AppUpdateState::Available(release) => {
+                let release_for_install = release.clone();
+                let notes_url = release.html_url.clone();
+                let meta = if let Some(size) = release.asset_size {
+                    format!(
+                        "{}  ·  {}  ·  SHA-256",
+                        release.asset_name,
+                        format_bytes(size)
+                    )
+                } else {
+                    format!("{}  ·  SHA-256", release.asset_name)
+                };
+                let summary_title = if lang == Language::Chinese {
+                    format!("可更新至 v{}", release.version)
+                } else {
+                    format!("Ready to update to v{}", release.version)
+                };
+                card = card
+                    .child(
+                        v_flex()
+                            .gap(px(8.))
+                            .rounded(px(10.))
+                            .bg(t.muted)
+                            .p(px(13.))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.))
+                                    .child(title(summary_title, 14., cx))
+                                    .child(muted(current_line, cx)),
+                            )
+                            .child(mono(meta, 12., cx).text_color(t.muted_foreground))
+                            .when_some(release.notes_summary.clone(), |box_el, notes| {
+                                box_el.child(text(notes, 13., t.sidebar_foreground))
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(10.))
+                            .child(
+                                Button::new("release-notes")
+                                    .ghost()
+                                    .icon(IconName::ExternalLink)
+                                    .label(lang.t("发行说明", "Release notes"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.open_url(&notes_url);
+                                    })),
+                            )
+                            .child(
+                                Button::new("check-updates-again")
+                                    .outline()
+                                    .icon(IconName::RefreshCw)
+                                    .label(lang.t("重新检查", "Recheck"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.check_for_updates(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("install-update")
+                                    .primary()
+                                    .icon(IconName::Download)
+                                    .label(lang.t("安装更新并重启", "Install & restart"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.start_install_update(release_for_install.clone(), cx);
+                                    })),
+                            ),
+                    );
+            }
+            AppUpdateState::Installing { release, stage } => {
+                let detail = match stage {
+                    InstallStage::Downloading {
+                        downloaded,
+                        total: Some(total),
+                    } if *total > 0 => {
+                        let pct = ((*downloaded as f64 / *total as f64) * 100.0).min(100.0);
+                        if lang == Language::Chinese {
+                            format!(
+                                "正在下载 v{}（{} / {}，{pct:.0}%）…",
+                                release.version,
+                                format_bytes(*downloaded),
+                                format_bytes(*total)
+                            )
+                        } else {
+                            format!(
+                                "Downloading v{} ({} / {}, {pct:.0}%)…",
+                                release.version,
+                                format_bytes(*downloaded),
+                                format_bytes(*total)
+                            )
+                        }
+                    }
+                    InstallStage::Downloading { downloaded, .. } => {
+                        if lang == Language::Chinese {
+                            format!(
+                                "正在下载 v{}（{}）…",
+                                release.version,
+                                format_bytes(*downloaded)
+                            )
+                        } else {
+                            format!(
+                                "Downloading v{} ({})…",
+                                release.version,
+                                format_bytes(*downloaded)
+                            )
+                        }
+                    }
+                    InstallStage::Verifying => lang
+                        .t("正在校验 SHA-256 完整性…", "Verifying SHA-256 checksum…")
+                        .to_string(),
+                    InstallStage::Applying => lang
+                        .t(
+                            "正在安装更新并准备重启应用…",
+                            "Installing update and preparing to restart…",
+                        )
+                        .to_string(),
+                };
+                card = card.child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(4.))
+                                .child(title(current_line, 14., cx))
+                                .child(muted(detail, cx)),
+                        )
+                        .child(
+                            Button::new("installing-update")
+                                .primary()
+                                .loading(true)
+                                .disabled(true)
+                                .label(lang.t("正在更新…", "Updating…")),
+                        ),
+                );
+            }
+            AppUpdateState::ReadyToRestart {
+                release,
+                plan,
+                error,
+            } => {
+                let release_clone = release.clone();
+                let plan_clone = plan.clone();
+                let ready_text = if lang == Language::Chinese {
+                    format!(
+                        "v{} 已准备就绪，重启 DeskMesh 后完成更新。",
+                        release.version
+                    )
+                } else {
+                    format!(
+                        "v{} is ready. Restart DeskMesh to finish updating.",
+                        release.version
+                    )
+                };
+                card = card
+                    .when_some(error.clone(), |el, message| {
+                        el.child(notice(message, t.warning, IconName::CircleAlert))
+                    })
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(4.))
+                                    .child(title(ready_text, 14., cx))
+                                    .child(muted(current_line, cx)),
+                            )
+                            .child(
+                                Button::new("restart-apply-update")
+                                    .primary()
+                                    .icon(IconName::RotateCw)
+                                    .label(lang.t("立即重启应用", "Restart now"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.restart_for_update(
+                                            release_clone.clone(),
+                                            plan_clone.clone(),
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    );
+            }
+            AppUpdateState::Failed { release, message } => {
+                let release_for_retry = release.clone();
+                let notes_url = release.as_ref().map(|r| r.html_url.clone());
+                card = card
+                    .child(notice(message.clone(), t.danger, IconName::CircleAlert))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.))
+                            .child(muted(current_line, cx))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .when_some(notes_url, |row, url| {
+                                        row.child(
+                                            Button::new("failed-release-notes")
+                                                .ghost()
+                                                .icon(IconName::ExternalLink)
+                                                .label(lang.t("发行说明", "Release notes"))
+                                                .on_click(cx.listener(move |_, _, _, cx| {
+                                                    cx.open_url(&url);
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new("retry-check-updates")
+                                            .outline()
+                                            .icon(IconName::RefreshCw)
+                                            .label(lang.t("重新检查", "Check again"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.check_for_updates(cx);
+                                            })),
+                                    )
+                                    .when_some(release_for_retry, |row, rel| {
+                                        row.child(
+                                            Button::new("retry-install-update")
+                                                .primary()
+                                                .icon(IconName::Download)
+                                                .label(lang.t("重试安装", "Retry install"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.start_install_update(rel.clone(), cx);
+                                                })),
+                                        )
+                                    }),
+                            ),
+                    );
+            }
+        }
+        card
     }
 
     pub fn render_settings_view(&self, width: f32, cx: &Context<Self>) -> Div {
@@ -355,6 +704,10 @@ impl DeskMeshApp {
                     .on_change(cx.listener(|this, value: &bool, window, cx| {
                         this.set_preferences(Preferences { hide_code: *value, ..this.preferences }, window, cx)
                     }))));
-        content.child(general).child(monitoring).child(privacy)
+        content
+            .child(self.software_update(pad, cx))
+            .child(general)
+            .child(monitoring)
+            .child(privacy)
     }
 }

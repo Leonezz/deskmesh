@@ -4,6 +4,7 @@ mod app;
 mod backend;
 mod monitor;
 mod preferences;
+mod updater;
 mod views;
 
 use app::DeskMeshApp;

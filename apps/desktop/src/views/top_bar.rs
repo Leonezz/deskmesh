@@ -83,15 +83,16 @@ impl DeskMeshApp {
                                 )
                             },
                         )
+                        .when(page == AppMode::Node && self.snapshot.node.running, |row| {
+                            row.child(dot(if self.snapshot.node.kill_switch_active {
+                                t.warning
+                            } else {
+                                t.success
+                            }))
+                        })
                         .when(
-                            page == AppMode::Node && self.snapshot.node.running,
-                            |row| {
-                                row.child(dot(if self.snapshot.node.kill_switch_active {
-                                    t.warning
-                                } else {
-                                    t.success
-                                }))
-                            },
+                            page == AppMode::Settings && self.available_update_version().is_some(),
+                            |row| row.child(dot(t.link)),
                         )
                     }),
             )
@@ -254,11 +255,31 @@ impl DeskMeshApp {
                                     ),
                             )
                         })
-                        .child(text(
-                            format!("DeskMesh v{}", env!("CARGO_PKG_VERSION")),
-                            12.,
-                            t.muted_foreground,
-                        )),
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.))
+                                .child(text(
+                                    format!("DeskMesh v{}", env!("CARGO_PKG_VERSION")),
+                                    12.,
+                                    t.muted_foreground,
+                                ))
+                                .when_some(
+                                    self.available_update_version().map(ToOwned::to_owned),
+                                    |row, ver| {
+                                        row.child(text(
+                                            if lang == Language::Chinese {
+                                                format!("v{ver} 可更新")
+                                            } else {
+                                                format!("v{ver} ready")
+                                            },
+                                            11.,
+                                            t.link,
+                                        ))
+                                    },
+                                ),
+                        ),
                 )
             })
             .child(divider(cx))
