@@ -1588,7 +1588,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -1615,7 +1615,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-android"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "deskmesh-controller",
@@ -1632,7 +1632,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-controller"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "deskmesh-crypto",
  "deskmesh-discovery",
@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-crypto"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "deskmesh-protocol",
  "hex",
@@ -1671,7 +1671,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-desktop"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "deskmesh-controller",
  "deskmesh-discovery",
@@ -1699,7 +1699,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-discovery"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "deskmesh-protocol",
  "mdns-sd",
@@ -1711,7 +1711,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-exec"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1725,7 +1725,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-gui"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arboard",
  "ashpd 0.14.3",
@@ -1746,7 +1746,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-mcp"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "deskmesh-controller",
@@ -1767,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-node"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "deskmesh-controller",
@@ -1789,7 +1789,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-protocol"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "directories",
  "serde",
@@ -1800,7 +1800,7 @@ dependencies = [
 
 [[package]]
 name = "deskmesh-transport"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "deskmesh-crypto",

@@ -26,9 +26,17 @@ internal class TvApps(private val context: Context) {
     var useShizuku: Boolean
         get() = settings.getBoolean("maintenance", false)
         set(value) = settings.edit().putBoolean("maintenance", value).apply()
+    var alwaysOn: Boolean
+        get() = settings.getBoolean("always_on", false)
+        set(value) = settings.edit().putBoolean("always_on", value).apply()
+    var sessionWanted: Boolean
+        get() = settings.getBoolean("session_wanted", false)
+        set(value) = settings.edit().putBoolean("session_wanted", value).apply()
     var selected: Set<String>
         get() = settings.getStringSet("apps", setOf(JELLYFIN)).orEmpty()
         set(value) = settings.edit().putStringSet("apps", value.toSet()).apply()
+
+    fun activeAllowed(): Set<String> = selected intersect choices().keys
 
     fun choices(): Map<String, String> {
         val pm = context.packageManager

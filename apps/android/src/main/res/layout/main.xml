@@ -47,7 +47,9 @@
                 <Button android:id="@+id/new_code" style="@style/Control" android:text="@string/pair" />
                 <Button android:id="@+id/apps" style="@style/Control" />
                 <Button android:id="@+id/mode" style="@style/Control" />
+                <Button android:id="@+id/background" style="@style/Control" />
                 <Button android:id="@+id/shizuku" style="@style/Control" />
+                <Button android:id="@+id/update" style="@style/Control" />
                 <Button android:id="@+id/forget" style="@style/Control" android:text="@string/forget" />
             </LinearLayout>
         </LinearLayout>

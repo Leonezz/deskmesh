@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use thiserror::Error;
 
 /// Protocol version advertised in mDNS TXT records and control handshakes.
-pub const PROTOCOL_VERSION: &str = "0.3.1";
+pub const PROTOCOL_VERSION: &str = "0.3.2";
 
 /// Errors produced when validating or parsing core protocol values.
 #[derive(Debug, Error, PartialEq, Eq)]

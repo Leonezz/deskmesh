@@ -43,4 +43,26 @@ class TvPolicyTest {
         }
         assertThrows(Denied::class.java) { pixel(0.5, 0) }
     }
+
+    @Test fun semverComparisonHandlesTagsAndPrereleases() {
+        assertTrue(isNewerVersion("0.3.1", "v0.3.2"))
+        assertTrue(isNewerVersion("0.3.2-rc.1", "v0.3.2"))
+        assertTrue(isNewerVersion("0.3.2", "1.0.0"))
+        assertFalse(isNewerVersion("0.3.2", "v0.3.2"))
+        assertFalse(isNewerVersion("0.4.0", "v0.3.9"))
+        assertFalse(isNewerVersion("0.3.2", "v0.3.2-beta.1"))
+        assertFalse(isNewerVersion("0.3.1", "invalid"))
+    }
+
+    @Test fun sha256SumsAndNotesParsingMatchReleaseFormat() {
+        val digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val sums = "$digest  DeskMesh-v0.3.2-android-arm64-v8a.apk\n" +
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff *other.apk\n"
+        assertEquals(digest, parseSha256Sums(sums, "DeskMesh-v0.3.2-android-arm64-v8a.apk"))
+        assertEquals(null, parseSha256Sums(sums, "missing.apk"))
+        assertEquals(
+            "In-app APK updates\nPersistent background mode",
+            summarizeNotes("## What's Changed\n- In-app APK updates\n- Persistent background mode\n**Full Changelog**: https://example.com"),
+        )
+    }
 }
