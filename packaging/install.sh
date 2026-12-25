@@ -75,9 +75,41 @@ fi
 
 tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
 mkdir -p "$INSTALL_DIR"
+INSTALL_DIR="$(cd "$INSTALL_DIR" && pwd)"
 install -m 0755 "${TMP_DIR}/deskmesh" "${INSTALL_DIR}/deskmesh"
 if [ -f "${TMP_DIR}/deskmesh-desktop" ]; then
   install -m 0755 "${TMP_DIR}/deskmesh-desktop" "${INSTALL_DIR}/deskmesh-desktop"
+fi
+
+if [ "$OS" = "Linux" ] && [ -f "${INSTALL_DIR}/deskmesh-desktop" ]; then
+  DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+  if [ -f "${TMP_DIR}/deskmesh.png" ]; then
+    mkdir -p "${DATA_HOME}/icons/hicolor/256x256/apps"
+    install -m 0644 "${TMP_DIR}/deskmesh.png" "${DATA_HOME}/icons/hicolor/256x256/apps/deskmesh.png"
+  fi
+  mkdir -p "${DATA_HOME}/applications"
+  cat > "${DATA_HOME}/applications/deskmesh.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=DeskMesh
+Comment=LAN-native cross-platform desktop mesh & unified MCP control plane for AI agents
+Exec=${INSTALL_DIR}/deskmesh-desktop
+Icon=deskmesh
+Terminal=false
+Categories=Development;Utility;Network;
+StartupNotify=true
+StartupWMClass=deskmesh-desktop
+DESKTOP
+  chmod 0644 "${DATA_HOME}/applications/deskmesh.desktop"
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q "${DATA_HOME}/applications" || true
+  fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f "${DATA_HOME}/icons/hicolor" || true
+  fi
+  if [ -x /usr/bin/deskmesh-desktop ] && [ "$INSTALL_DIR" != "/usr/bin" ]; then
+    echo "Updated desktop launcher to ${INSTALL_DIR}/deskmesh-desktop (an older /usr/bin/deskmesh-desktop was detected; remove the system package with 'sudo apt remove deskmesh' or 'sudo dnf remove deskmesh' if unused)."
+  fi
 fi
 
 if [ "$OS" = "Darwin" ]; then

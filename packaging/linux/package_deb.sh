@@ -62,6 +62,11 @@ DEB_OUT="$OUT_DIR/deskmesh_${VERSION}_amd64.deb"
 dpkg-deb --build --root-owner-group "$PKG_ROOT" "$DEB_OUT" >/dev/null
 echo "Created $DEB_OUT"
 
+TAR_STAGE="$WORK_DIR/tar-stage"
+mkdir -p "$TAR_STAGE"
+install -m 0755 "$BIN_DIR/deskmesh" "$TAR_STAGE/deskmesh"
+install -m 0755 "$BIN_DIR/deskmesh-desktop" "$TAR_STAGE/deskmesh-desktop"
+install -m 0644 "$REPO_ROOT/packaging/assets/deskmesh-256.png" "$TAR_STAGE/deskmesh.png"
 TAR_OUT="$OUT_DIR/deskmesh-${TAG}-x86_64-unknown-linux-gnu.tar.gz"
-tar -czf "$TAR_OUT" -C "$BIN_DIR" deskmesh deskmesh-desktop
+tar -czf "$TAR_OUT" -C "$TAR_STAGE" deskmesh deskmesh-desktop deskmesh.png
 echo "Created $TAR_OUT"

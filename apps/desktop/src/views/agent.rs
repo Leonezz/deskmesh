@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::DeskMeshApp;
 use deskmesh_mcp::core_tool_specs;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use serde_json::json;
 use std::sync::LazyLock;
@@ -79,7 +80,7 @@ impl DeskMeshApp {
                     "Use this launch command in a stdio client. The deskmesh CLI must be on the client’s PATH.")
             }, cx))
             .child(h_flex().items_start().gap(px(10.)).p(px(15.)).rounded(px(9.)).bg(t.muted)
-                .child(div().id("config-source").flex_1().min_w_0().overflow_x_scroll()
+                .child(div().id("config-source").flex_1().min_w_0().overflow_x_scrollbar()
                     .child(mono(value.clone(), 13., cx).whitespace_nowrap().line_height(px(21.))))
                 .child(copy_button("copy-config", value, lang).label(lang.t("复制", "Copy"))))
             .child(h_flex().gap(px(8.)).items_center()
