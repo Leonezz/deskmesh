@@ -61,6 +61,8 @@ flate2 = "1"
 tar = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 self-replace = "1.5"
+if-addrs = "0.15"
+socket2 = "0.6"
 arboard = { version = "3.7", default-features = false }
 enigo = "0.6"
 xcap = "0.11"

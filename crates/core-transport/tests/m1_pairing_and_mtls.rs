@@ -344,3 +344,71 @@ async fn untrusted_peer_rejected_when_no_pairing_ticket() {
     cancel.cancel();
     let _ = task.await;
 }
+
+#[tokio::test]
+async fn dual_stack_server_accepts_ipv4_and_ipv6_on_same_port() {
+    let node_cert = NodeCertificate::generate(&NodeId::new("dual-01")).expect("node cert");
+    let ctrl_cert = NodeCertificate::generate(&NodeId::new("ctrl-dual")).expect("ctrl cert");
+    let node_info = sample_node_info("dual-01", "dual-node");
+    let ctrl_identity = PeerIdentity {
+        node_id: NodeId::new("ctrl-dual"),
+        display_name: "ctrl-dual".to_string(),
+        fingerprint: ctrl_cert.fingerprint.clone(),
+        os: OsKind::current(),
+        arch: Arch::current(),
+    };
+
+    let store = Arc::new(InMemoryTrustStore::new());
+    let cfg = TransportConfig {
+        bind_addr: "[::]:0".parse().expect("valid dual-stack bind addr"),
+        ..TransportConfig::default()
+    };
+    let server = Arc::new(
+        QuicNodeServer::bind(
+            &cfg,
+            &node_cert,
+            node_identity_from(&node_info, &node_cert),
+            store,
+        )
+        .expect("bind dual-stack server")
+        .with_handler(Arc::new(TestHandler {
+            info: node_info.clone(),
+            gate: None,
+        })),
+    );
+    let port = server.local_addr().port();
+    let cancel = CancellationToken::new();
+    let srv_cancel = cancel.clone();
+    let srv = server.clone();
+    let task = tokio::spawn(async move {
+        srv.run(srv_cancel).await;
+    });
+
+    let code = generate_pairing_code();
+    server.set_pairing_ticket(PairingTicket::new(code.clone(), unix_now_secs()));
+    let client = QuicClient::with_defaults(ctrl_cert).expect("client");
+    let ctrl_store = Arc::new(InMemoryTrustStore::new());
+
+    let v4_addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    client
+        .pair_with_node(v4_addr, &code, &ctrl_identity, ctrl_store.as_ref())
+        .await
+        .expect("pair over IPv4");
+    let v4_session = client
+        .connect_trusted(v4_addr, ctrl_store.clone())
+        .await
+        .expect("connect over IPv4");
+    v4_session.ping().await.expect("IPv4 ping");
+
+    let v6_addr: std::net::SocketAddr = format!("[::1]:{port}").parse().unwrap();
+    if std::net::UdpSocket::bind("[::1]:0").is_ok() {
+        let v6_session = client
+            .connect_trusted(v6_addr, ctrl_store)
+            .await
+            .expect("connect over IPv6 loopback on dual-stack server");
+        v6_session.ping().await.expect("IPv6 loopback ping");
+    }
+
+    cancel.cancel();
+    let _ = task.await;
+}

@@ -1703,6 +1703,7 @@ name = "deskmesh-discovery"
 version = "0.3.3"
 dependencies = [
  "deskmesh-protocol",
+ "if-addrs",
  "mdns-sd",
  "parking_lot",
  "serde",
@@ -1815,6 +1816,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "socket2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

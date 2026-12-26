@@ -188,8 +188,8 @@ impl NodeSnapshot {
         self.info.as_ref()?.address.as_deref()?.parse().ok()
     }
 
-    /// The daemon usually listens on 0.0.0.0. Only enumerate interfaces when the
-    /// user asks for addresses to enter on another machine. This sends no packets.
+    /// The daemon usually listens on `[::]` (dual-stack) or `0.0.0.0`. Only enumerate
+    /// interfaces when the user asks for addresses to enter on another machine.
     pub fn connection_addresses(&self) -> Vec<(String, SocketAddr)> {
         let Some(listen) = self.listen_addr() else {
             return Vec::new();
@@ -197,22 +197,39 @@ impl NodeSnapshot {
         if !listen.ip().is_unspecified() {
             return vec![(String::new(), listen)];
         }
+        let include_v6 = listen.is_ipv6();
         let mut addresses: Vec<_> = if_addrs::get_if_addrs()
             .unwrap_or_default()
             .into_iter()
-            .filter(|iface| {
-                iface.is_oper_up()
-                    && !iface.is_loopback()
-                    && !iface.is_link_local()
-                    && !iface.ip().is_unspecified()
-                    && iface.ip().is_ipv4() == listen.is_ipv4()
-            })
-            .map(|iface| {
-                let address = SocketAddr::new(iface.ip(), listen.port());
-                (iface.name, address)
+            .filter_map(|iface| {
+                if !iface.is_oper_up() || iface.is_loopback() || iface.ip().is_unspecified() {
+                    return None;
+                }
+                let addr = match iface.ip() {
+                    std::net::IpAddr::V4(v4) if !v4.is_link_local() => {
+                        SocketAddr::new(std::net::IpAddr::V4(v4), listen.port())
+                    }
+                    std::net::IpAddr::V6(v6) if include_v6 && !v6.is_unicast_link_local() => {
+                        SocketAddr::new(std::net::IpAddr::V6(v6), listen.port())
+                    }
+                    std::net::IpAddr::V6(v6) if include_v6 => {
+                        let idx = iface.index?;
+                        if idx == 0 {
+                            return None;
+                        }
+                        SocketAddr::V6(std::net::SocketAddrV6::new(v6, listen.port(), 0, idx))
+                    }
+                    _ => return None,
+                };
+                Some((iface.name, addr))
             })
             .collect();
-        addresses.sort();
+        addresses.sort_by(|(name_a, addr_a), (name_b, addr_b)| {
+            deskmesh_discovery::addr_priority_rank(addr_a)
+                .cmp(&deskmesh_discovery::addr_priority_rank(addr_b))
+                .then_with(|| name_a.cmp(name_b))
+                .then_with(|| addr_a.to_string().cmp(&addr_b.to_string()))
+        });
         addresses.dedup();
         addresses
     }
@@ -915,6 +932,7 @@ mod tests {
             short_fingerprint: fp.into(),
             protocol_version: "1".into(),
             addr: "127.0.0.1:48120".parse().unwrap(),
+            addresses: Vec::new(),
         };
         let info = |id: &str| NodeInfo {
             id: NodeId::new(id),
@@ -1034,5 +1052,42 @@ mod tests {
         assert_eq!(second.process_count, 1);
         assert!(second.memory_bytes > 0);
         assert!(second.cpu_tenths_percent.is_some());
+    }
+
+    #[test]
+    fn dual_stack_connection_addresses_include_ipv4_when_listening_on_v6_any() {
+        let node = NodeSnapshot {
+            info: Some(NodeInfo {
+                id: NodeId::new("node-self"),
+                name: "self".into(),
+                os: OsKind::current(),
+                arch: Arch::current(),
+                status: NodeStatus::Online,
+                permission: PermissionLevel::TestMode,
+                resolution: None,
+                address: Some("[::]:48120".into()),
+                elevated: None,
+                gui_available: None,
+                shell: None,
+            }),
+            ..NodeSnapshot::default()
+        };
+        let has_lan_v4 = if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .any(|iface| {
+                iface.is_oper_up()
+                    && !iface.is_loopback()
+                    && matches!(iface.ip(), std::net::IpAddr::V4(v4) if !v4.is_link_local() && !v4.is_unspecified())
+            });
+        let addrs = node.connection_addresses();
+        if has_lan_v4 {
+            assert!(addrs.iter().any(|(_, addr)| addr.is_ipv4()));
+        }
+        assert!(
+            addrs
+                .iter()
+                .all(|(_, addr)| deskmesh_discovery::is_usable_peer_addr(addr))
+        );
     }
 }

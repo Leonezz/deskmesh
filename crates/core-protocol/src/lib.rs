@@ -454,6 +454,8 @@ pub struct DiscoveredPeer {
     pub short_fingerprint: String,
     pub protocol_version: String,
     pub addr: SocketAddr,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<SocketAddr>,
 }
 
 /// Control-plane RPC request messages sent over `StreamKind::Control`.

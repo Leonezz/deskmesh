@@ -438,9 +438,10 @@ impl NodeService {
             FileTrustStore::load(trust_path).map_err(|err| NodeError::Crypto(err.to_string()))?,
         );
 
-        let bind_addr: SocketAddr = format!("0.0.0.0:{}", config.listen_port)
-            .parse()
-            .expect("valid bind address");
+        let bind_addr = SocketAddr::new(
+            std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+            config.listen_port,
+        );
 
         let node_identity = PeerIdentity {
             node_id: config.node_id.clone(),
@@ -497,6 +498,7 @@ impl NodeService {
                         short_fingerprint: cert.fingerprint.short().to_string(),
                         protocol_version: PROTOCOL_VERSION.to_string(),
                         addr: local_addr,
+                        addresses: Vec::new(),
                     };
                     if let Err(err) = discovery.advertise(&announced) {
                         warn!(error = %err, "mDNS advertise failed; continuing without multicast");
