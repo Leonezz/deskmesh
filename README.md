@@ -6,7 +6,7 @@
 
 **Test desktop apps on real computers through one MCP server.**
 
-[Website](https://deskmesh.zhuwenq.cc/) · [Download](https://github.com/Leonezz/deskmesh/releases/latest) · [Watch the demo](https://deskmesh.zhuwenq.cc/#demo) · [Copy the agent setup](#set-up-with-an-agent) · [中文指南](https://deskmesh.zhuwenq.cc/zh/)
+[Website](https://deskmesh.zhuwenq.cc/) · [Download](https://github.com/Leonezz/deskmesh/releases/latest) · [Watch a cross-platform test](https://deskmesh.zhuwenq.cc/#cross-platform) · [Copy the agent setup](#set-up-with-an-agent) · [中文指南](https://deskmesh.zhuwenq.cc/zh/)
 
 [![DeskMesh MCP server](https://glama.ai/mcp/servers/Leonezz/deskmesh/badges/score.svg)](https://glama.ai/mcp/servers/Leonezz/deskmesh)
 
@@ -16,9 +16,13 @@ DeskMesh connects your coding agent to paired **macOS, Windows and Linux** compu
 
 在一台主控电脑上，让 AI Agent 通过同一个 MCP 服务，把构建产物发到局域网里的测试机、检查真实界面并取回日志。[安装与配对](https://deskmesh.zhuwenq.cc/zh/#start) · [复制给 Agent](https://deskmesh.zhuwenq.cc/zh/#agent)
 
-[![DeskMesh topology with four sample computers, per-device latency, CPU, memory and transfer rates](landing/media/topology.webp)](https://deskmesh.zhuwenq.cc/#product)
+## One request, two test machines
 
-*The native DeskMesh app with sample devices. Topology measures each device's current connection to the controller. The graph excludes traffic from other apps.*
+Shared folders move builds. Remote desktop lets you run them. With DeskMesh, ask your coding agent on a Mac to test YAMS Analyzer on Windows 11 and Ubuntu, bring back screenshots and reports, then repeat the test with a different file.
+
+[![Watch a Mac coordinate the same test on Windows 11 and Ubuntu 24.04 with DeskMesh](landing/media/cross-platform.jpg)](https://deskmesh.zhuwenq.cc/#cross-platform)
+
+**[Watch the 60-second test with English subtitles](https://deskmesh.zhuwenq.cc/#cross-platform)** · [观看跨端实测](https://deskmesh.zhuwenq.cc/zh/#cross-platform) · [MP4](landing/media/cross-platform.mp4?raw=1)
 
 ## What can I do with DeskMesh?
 
@@ -68,6 +72,10 @@ irm https://github.com/Leonezz/deskmesh/releases/latest/download/install.ps1 | i
 
 <details>
 <summary>View the native device and MCP setup screens</summary>
+
+[![DeskMesh topology with four sample computers, per-device latency, CPU, memory and transfer rates](landing/media/topology.webp)](https://deskmesh.zhuwenq.cc/#product)
+
+*The native DeskMesh app with sample devices. Topology measures each device's current connection to the controller. The graph excludes traffic from other apps.*
 
 ![DeskMesh showing a paired Windows test computer and its checked permissions](landing/media/devices.webp)
 

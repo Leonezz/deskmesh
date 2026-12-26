@@ -1,0 +1,58 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:04.000
+If every machine is on the same LAN,
+why use DeskMesh?
+
+00:00:04.000 --> 00:00:08.000
+A shared folder moves files.
+Remote desktop lets you run the app.
+
+00:00:08.000 --> 00:00:12.000 line:73%
+With each new build, you repeat the same
+steps on Windows and Ubuntu.
+
+00:00:12.000 --> 00:00:16.500 line:4%
+With DeskMesh, your coding agent
+can run the tests from your Mac.
+
+00:00:16.500 --> 00:00:21.500 line:4%
+Pair each computer and set its permissions.
+The agent connects to one MCP server.
+
+00:00:21.500 --> 00:00:24.300 line:9%
+“Test YAMS Analyzer on Windows and Ubuntu.
+
+00:00:24.300 --> 00:00:27.000 line:9%
+Open the same clip and bring the screenshots
+and reports back to my Mac.”
+
+00:00:27.000 --> 00:00:32.000 line:68%
+Each machine gets its own build and the
+same sample. DeskMesh verifies the files.
+
+00:00:32.000 --> 00:00:36.000 line:4%
+The agent runs the same steps on both PCs.
+You can stay on your Mac.
+
+00:00:36.000 --> 00:00:39.500 line:4%
+It checks the picture and audio.
+[Train passing, footage sped up]
+
+00:00:39.500 --> 00:00:44.600 line:4%
+Both reports come back with one error.
+The screenshots are on your Mac, too.
+
+00:00:44.600 --> 00:00:46.750
+“Run it again with clean.flv.”
+
+00:00:46.750 --> 00:00:50.500 line:4%
+This time, both machines report zero errors.
+
+00:00:50.500 --> 00:00:56.000 line:4%
+Check Activity to see what ran on each
+machine and where the files landed.
+
+00:00:56.000 --> 00:01:00.000 line:7%
+Keep coding while your agent tests
+on the other machines.

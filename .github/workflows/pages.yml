@@ -25,6 +25,7 @@ jobs:
         run: |
           for file in index.html zh/index.html style.css site.js robots.txt sitemap.xml \
             media/{deskmesh.mp4,deskmesh.png,preview.jpg,mesh.svg,walkthrough.gif,en.vtt,zh.vtt} \
+            media/cross-platform.{mp4,jpg,en.vtt} \
             media/{,zh-}{topology,devices,mcp,activity}.webp; do
             test -s "$file" || { echo "Missing $file"; exit 1; }
           done
