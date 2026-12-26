@@ -76,6 +76,10 @@ h1 span { color: var(--blue) }
 .meta { flex-wrap: wrap; font-size: .84rem; gap: .52rem; color: var(--quiet) }
 .meta b { font-weight: 400; color: #7a8aa6 }
 .meta a { gap: .32rem; min-height: 1.6rem }
+.test-film { display: block; border-radius: 12px }
+.test-film .watch { width: fit-content; margin: 1.3rem auto 0; color: var(--blue); background: #eaf0ff; border-radius: 2rem }
+.test-film .watch span { background: var(--blue) }
+.test-film:hover .watch { background: #dce6ff }
 .mesh { position: relative; isolation: isolate; margin-inline: -5% -3.4%; container-type: inline-size }
 .mesh::before {
   content: ""; position: absolute; z-index: -1; inset: -18% 0 -14%;
@@ -184,7 +188,7 @@ dialog::backdrop { background: #020d2dba }
 body:has(dialog[open]) { overflow: hidden }
 .tour-title, .tour-footer { justify-content: space-between; padding: .5rem 1.2rem }
 .tour-title h2 { letter-spacing: -.02em; font-size: 1.11rem }
-.tour-title button { width: 2.75rem; height: 2.75rem; border-radius: 50% }
+.tour-title button { flex: none; width: 2.75rem; height: 2.75rem; border-radius: 50% }
 .tour-title button:hover { background: #35466b }
 .tour-footer { color: #c1d2f2; font-size: .89rem; gap: .5rem }
 .tour-footer a { min-height: 2.5rem; gap: .46rem; color: white; white-space: nowrap }
@@ -241,7 +245,7 @@ html:lang(zh-Hans) .prompt { line-height: 1.92 }
   .views a { padding-inline: .6rem; font-size: .85rem }
   .views svg { display: none }
   .watch { font-size: .88rem; padding-inline: .4rem; gap: .35rem }
-  .watch small { display: none }
+  .gallery-bar .watch small { display: none }
   .scene { padding: 5% 4%; border-radius: 16px }
   .screen { border-radius: 9px }
   .enlarge { display: none }
@@ -278,7 +282,7 @@ html:lang(zh-Hans) .prompt { line-height: 1.92 }
   .views a { padding: .64rem .32rem; border-radius: 7px; font-size: .794rem }
   html:lang(zh-Hans) .views a { font-size: .86rem }
   .watch { order: -1; margin-inline: auto; gap: .49rem; min-height: 2.7rem; padding: .35rem .5rem }
-  .watch small { display: inline }
+  .gallery-bar .watch small { display: inline }
   .scene { border-radius: 12px; padding: 4% 3.2% }
   .screen { border-radius: 6px; box-shadow: 0 4px 10px #162b6430 }
   figcaption { flex-direction: column; gap: .21rem; margin: .83rem 0 0 }

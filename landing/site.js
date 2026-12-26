@@ -114,34 +114,45 @@ for (const button of document.querySelectorAll('[data-copy]')) {
   });
 }
 
-const tour = document.getElementById('tour');
-const video = tour.querySelector('video');
-const play = document.querySelector('[data-play]');
-function showTour(autoplay) {
-  if (!tour.showModal || !video.canPlayType('video/mp4')) return false;
-  if (!tour.open) tour.showModal();
-  if (autoplay) video.play().catch(() => { /* Native controls remain available. */ });
-  return true;
+// Each link is also a direct MP4 fallback. A shared URL opens the player silently
+// and waits for a gesture before loading the movie.
+const films = document.querySelectorAll('a[aria-haspopup="dialog"]');
+for (const play of films) {
+  const tour = document.getElementById(play.getAttribute('aria-controls'));
+  const video = tour.querySelector('video');
+  if (!tour.showModal || !video.canPlayType('video/mp4')) continue;
+
+  play.addEventListener('click', event => {
+    if (!plainClick(event)) return;
+    event.preventDefault();
+    tour.showModal();
+    video.play().catch(() => { /* Native controls remain available. */ });
+  });
+  tour.querySelector('button').addEventListener('click', () => tour.close());
+  tour.addEventListener('click', event => {
+    if (event.target !== tour) return;
+    const box = tour.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right ||
+        event.clientY < box.top || event.clientY > box.bottom) tour.close();
+  });
+  tour.addEventListener('close', () => {
+    video.pause();
+    if (location.hash === '#' + play.id) {
+      history.replaceState(null, '', '#' + (play.closest('section').id || 'main'));
+    }
+    play.focus({ preventScroll: true });
+  });
+
+  function followFilmLink() {
+    if (location.hash === '#' + play.id) {
+      if (!tour.open) tour.showModal();
+    } else if (tour.open) tour.close();
+  }
+  followFilmLink();
+  window.addEventListener('hashchange', followFilmLink);
 }
 
-play.addEventListener('click', event => {
-  if (plainClick(event) && showTour(true)) event.preventDefault();
-});
-document.getElementById('close-tour').addEventListener('click', () => tour.close());
-tour.addEventListener('click', event => {
-  if (event.target !== tour) return;
-  const box = tour.getBoundingClientRect();
-  if (event.clientX < box.left || event.clientX > box.right ||
-      event.clientY < box.top || event.clientY > box.bottom) tour.close();
-});
-tour.addEventListener('close', () => {
-  video.pause();
-  if (location.hash === '#demo') history.replaceState(null, '', '#product');
-  play.focus({ preventScroll: true });
-});
-
 function syncHash() {
-  if (location.hash === '#demo') showTour(false);
   if (!showSnippet(location.hash.slice(1))) showSnippet('setup');
 }
 syncHash();
