@@ -825,6 +825,7 @@ mod tests {
             short_fingerprint: "demo".into(),
             protocol_version: "1".into(),
             addr: "192.0.2.21:48120".parse().unwrap(),
+            addresses: Vec::new(),
         });
         assert_eq!(node_command(&controller), "deskmesh node --name lab-4");
     }

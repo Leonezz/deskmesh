@@ -10,7 +10,7 @@ use deskmesh_protocol::{CheckFixAction, NodeId, NodeInfo, PairingCode, Permissio
 use gpui_kit::component::input::{InputEvent, InputState, OtpEvent, OtpState};
 use gpui_kit::*;
 use std::collections::HashSet;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch};
@@ -124,14 +124,7 @@ pub fn unix_time() -> u64 {
 }
 
 fn parse_address(value: &str) -> Option<SocketAddr> {
-    let value = value.trim();
-    let addr = value.parse::<SocketAddr>().ok().or_else(|| {
-        value
-            .parse::<IpAddr>()
-            .ok()
-            .map(|ip| SocketAddr::new(ip, DEFAULT_QUIC_PORT))
-    })?;
-    (!addr.ip().is_unspecified() && addr.port() != 0).then_some(addr)
+    deskmesh_discovery::parse_peer_socket_addr(value, DEFAULT_QUIC_PORT)
 }
 
 impl DeskMeshApp {
@@ -940,6 +933,8 @@ mod tests {
             ("100.64.0.2:1234", "100.64.0.2:1234"),
             ("fd00::1", "[fd00::1]:48120"),
             ("[fd00::1]:5432", "[fd00::1]:5432"),
+            ("fe80::1%11", "[fe80::1%11]:48120"),
+            ("[fe80::1%11]:5432", "[fe80::1%11]:5432"),
         ] {
             assert_eq!(parse_address(value).unwrap().to_string(), expected);
         }
@@ -948,6 +943,9 @@ mod tests {
             "0.0.0.0:48120",
             "::",
             "127.0.0.1:0",
+            "fe80::1",
+            "[fe80::1]:48120",
+            "[fe80::1%0]:48120",
             "bad:ip",
             "10.0.0.1:99999",
         ] {

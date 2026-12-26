@@ -20,6 +20,7 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.net.Inet4Address
+import java.net.Inet6Address
 import rikka.shizuku.Shizuku
 
 class MainActivity : Activity() {
@@ -286,9 +287,12 @@ class MainActivity : Activity() {
 
     private fun address(): String? {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return null
-        return cm.getLinkProperties(cm.activeNetwork)?.linkAddresses?.firstOrNull {
-            it.address is Inet4Address && !it.address.isLoopbackAddress
-        }?.address?.hostAddress
+        val addrs = cm.getLinkProperties(cm.activeNetwork)?.linkAddresses.orEmpty().map { it.address }
+        addrs.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }?.hostAddress?.let { return it }
+        return addrs.firstOrNull { it is Inet6Address && !it.isLoopbackAddress && !it.isLinkLocalAddress }
+            ?.hostAddress
+            ?.substringBefore('%')
+            ?.let { "[$it]" }
     }
 
     private fun render() {

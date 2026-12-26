@@ -17,8 +17,9 @@ use deskmesh_protocol::{
     TransferDirection,
 };
 use parking_lot::Mutex;
-use quinn::{Connection, Endpoint, IdleTimeout, VarInt};
-use std::net::SocketAddr;
+use quinn::{Connection, Endpoint, EndpointConfig, IdleTimeout, ServerConfig, VarInt};
+use socket2::{Domain, Protocol, Socket, Type};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,12 +84,76 @@ impl NodeRequestHandler for UnconfiguredHandler {
     }
 }
 
-/// Single-port QUIC server running on a DeskMesh Node.
+fn bind_udp_socket(addr: SocketAddr, only_v6: bool) -> std::io::Result<std::net::UdpSocket> {
+    let domain = if addr.is_ipv6() {
+        Domain::IPV6
+    } else {
+        Domain::IPV4
+    };
+    let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
+    if addr.is_ipv6() && only_v6 {
+        socket.set_only_v6(true)?;
+    }
+    socket.set_nonblocking(true)?;
+    socket.bind(&addr.into())?;
+    Ok(socket.into())
+}
+
+fn is_family_unavailable(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported
+    ) {
+        return true;
+    }
+    match err.raw_os_error() {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        Some(97) => true, // EAFNOSUPPORT
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        ))]
+        Some(47) => true, // EAFNOSUPPORT
+        #[cfg(windows)]
+        Some(10047) => true, // WSAEAFNOSUPPORT
+        _ => false,
+    }
+}
+
+fn wrap_server_endpoint(
+    server_config: ServerConfig,
+    socket: std::net::UdpSocket,
+) -> Result<Endpoint, TransportError> {
+    let runtime = quinn::default_runtime()
+        .ok_or_else(|| TransportError::Bind("no async runtime found".to_string()))?;
+    Endpoint::new(
+        EndpointConfig::default(),
+        Some(server_config),
+        socket,
+        runtime,
+    )
+    .map_err(|err| TransportError::Bind(err.to_string()))
+}
+
+fn wrap_client_endpoint(socket: std::net::UdpSocket) -> Result<Endpoint, TransportError> {
+    let runtime = quinn::default_runtime()
+        .ok_or_else(|| TransportError::Bind("no async runtime found".to_string()))?;
+    Endpoint::new(EndpointConfig::default(), None, socket, runtime)
+        .map_err(|err| TransportError::Bind(err.to_string()))
+}
+
+/// Dual-stack single-port QUIC server running on a DeskMesh Node.
 ///
+/// When bound to `[::]:<port>`, binds separate native IPv4 (`0.0.0.0:<port>`) and IPv6-only
+/// (`[::]:<port>`, `IPV6_V6ONLY = true`) UDP endpoints on the same port to avoid `::ffff:`
+/// mapped-address quirks on macOS/BSD while accepting IPv4, global/ULA IPv6, and scoped `fe80::`.
 /// Serves both strict pinned-fingerprint mTLS (`deskmesh/1`) and one-time SPAKE2 pairing
-/// (`deskmesh-pair/1`) on the same UDP socket.
+/// (`deskmesh-pair/1`).
 pub struct QuicNodeServer {
-    endpoint: Endpoint,
+    endpoints: Vec<Endpoint>,
     local_addr: SocketAddr,
     node_identity: PeerIdentity,
     trust_store: Arc<dyn TrustStore>,
@@ -110,14 +175,101 @@ impl QuicNodeServer {
             build_server_config(cert, trust_store.clone(), pairing_enabled.clone())?;
         server_config.transport_config(build_quinn_transport_config(config)?);
 
-        let endpoint = Endpoint::server(server_config, config.bind_addr)
-            .map_err(|err| TransportError::Bind(err.to_string()))?;
-        let local_addr = endpoint
-            .local_addr()
-            .map_err(|err| TransportError::Bind(err.to_string()))?;
+        let (endpoints, local_addr) = if config.bind_addr.is_ipv6()
+            && config.bind_addr.ip().is_unspecified()
+        {
+            let requested_port = config.bind_addr.port();
+            let max_attempts = if requested_port == 0 { 5 } else { 1 };
+            let mut bound: Option<(Vec<Endpoint>, SocketAddr)> = None;
+            let mut last_err = None;
+
+            for attempt in 0..max_attempts {
+                let v4_target = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), requested_port);
+                match bind_udp_socket(v4_target, false) {
+                    Ok(v4_sock) => {
+                        let actual_port = v4_sock
+                            .local_addr()
+                            .map_err(|err| TransportError::Bind(err.to_string()))?
+                            .port();
+                        let v6_target =
+                            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), actual_port);
+                        match bind_udp_socket(v6_target, true) {
+                            Ok(v6_sock) => {
+                                let v4_ep = wrap_server_endpoint(server_config.clone(), v4_sock)?;
+                                let v6_ep = wrap_server_endpoint(server_config.clone(), v6_sock)?;
+                                bound = Some((vec![v4_ep, v6_ep], v6_target));
+                                break;
+                            }
+                            Err(err)
+                                if requested_port == 0
+                                    && err.kind() == std::io::ErrorKind::AddrInUse
+                                    && attempt + 1 < max_attempts =>
+                            {
+                                last_err = Some(err);
+                                continue;
+                            }
+                            Err(err) if is_family_unavailable(&err) => {
+                                let v4_ep = wrap_server_endpoint(server_config.clone(), v4_sock)?;
+                                bound = Some((
+                                    vec![v4_ep],
+                                    SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), actual_port),
+                                ));
+                                break;
+                            }
+                            Err(err) => {
+                                return Err(TransportError::Bind(format!(
+                                    "bind IPv6 {v6_target}: {err}"
+                                )));
+                            }
+                        }
+                    }
+                    Err(err) if is_family_unavailable(&err) => {
+                        let v6_sock =
+                            bind_udp_socket(config.bind_addr, true).map_err(|v6_err| {
+                                TransportError::Bind(format!(
+                                    "bind IPv6 {}: {v6_err}",
+                                    config.bind_addr
+                                ))
+                            })?;
+                        let actual_port = v6_sock
+                            .local_addr()
+                            .map_err(|v6_err| TransportError::Bind(v6_err.to_string()))?
+                            .port();
+                        let v6_ep = wrap_server_endpoint(server_config.clone(), v6_sock)?;
+                        bound = Some((
+                            vec![v6_ep],
+                            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), actual_port),
+                        ));
+                        break;
+                    }
+                    Err(err) => {
+                        return Err(TransportError::Bind(format!(
+                            "bind IPv4 {v4_target}: {err}"
+                        )));
+                    }
+                }
+            }
+
+            bound.ok_or_else(|| {
+                TransportError::Bind(format!(
+                    "failed to bind matching dual-stack ephemeral port: {}",
+                    last_err
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| "unknown error".to_string())
+                ))
+            })?
+        } else {
+            let sock = bind_udp_socket(config.bind_addr, config.bind_addr.is_ipv6())
+                .map_err(|err| TransportError::Bind(err.to_string()))?;
+            let actual_addr = sock
+                .local_addr()
+                .map_err(|err| TransportError::Bind(err.to_string()))?;
+            let ep = wrap_server_endpoint(server_config, sock)?;
+            (vec![ep], actual_addr)
+        };
 
         Ok(Self {
-            endpoint,
+            endpoints,
             local_addr,
             node_identity,
             trust_store,
@@ -165,78 +317,95 @@ impl QuicNodeServer {
         self.pairing_enabled.store(false, Ordering::SeqCst);
     }
 
-    /// Gracefully shut down the QUIC endpoint.
+    /// Gracefully shut down all underlying QUIC endpoints.
     pub fn close(&self) {
-        self.endpoint.close(VarInt::from_u32(CLOSE_OK), b"shutdown");
+        for ep in &self.endpoints {
+            ep.close(VarInt::from_u32(CLOSE_OK), b"shutdown");
+        }
     }
 
-    /// Accept incoming connections until cancelled or the endpoint is closed.
+    /// Accept incoming connections across all bound endpoints until cancelled or closed.
     pub async fn run(&self, cancel: CancellationToken) {
-        loop {
-            let incoming = tokio::select! {
-                _ = cancel.cancelled() => {
-                    self.close();
-                    break;
-                }
-                next = self.endpoint.accept() => {
-                    match next {
-                        Some(inc) => inc,
-                        None => break,
-                    }
-                }
-            };
-
+        let mut tasks = Vec::with_capacity(self.endpoints.len());
+        for ep in &self.endpoints {
+            let endpoint = ep.clone();
+            let cancel = cancel.clone();
             let node_identity = self.node_identity.clone();
             let trust_store = self.trust_store.clone();
             let pairing_ticket = self.pairing_ticket.clone();
             let pairing_enabled = self.pairing_enabled.clone();
             let handler = self.handler.clone();
-
-            tokio::spawn(async move {
-                let conn = match incoming.await {
-                    Ok(conn) => conn,
-                    Err(err) => {
-                        debug!(error = %err, "incoming QUIC handshake rejected");
-                        return;
-                    }
-                };
-
-                let peer_fp = match extract_peer_fingerprint(&conn) {
-                    Ok(fp) => fp,
-                    Err(err) => {
-                        warn!(error = %err, "closing connection without peer certificate");
-                        conn.close(VarInt::from_u32(CLOSE_FORBIDDEN), b"missing cert");
-                        return;
-                    }
-                };
-
-                match extract_alpn(&conn).as_deref() {
-                    Some(ALPN_PAIRING) => {
-                        handle_pairing_connection(
-                            conn,
-                            peer_fp,
-                            node_identity,
-                            trust_store,
-                            pairing_ticket,
-                            pairing_enabled,
-                        )
-                        .await;
-                    }
-                    Some(ALPN_CONTROL) => {
-                        let trusted = trust_store.contains(&peer_fp).unwrap_or(false);
-                        if !trusted {
-                            warn!(fp = %peer_fp.short(), "rejecting untrusted peer on control ALPN");
-                            conn.close(VarInt::from_u32(CLOSE_FORBIDDEN), b"untrusted peer");
-                            return;
+            tasks.push(tokio::spawn(async move {
+                loop {
+                    let incoming = tokio::select! {
+                        _ = cancel.cancelled() => {
+                            endpoint.close(VarInt::from_u32(CLOSE_OK), b"shutdown");
+                            break;
                         }
-                        handle_control_connection(conn, handler).await;
-                    }
-                    other => {
-                        warn!(alpn = ?other, "closing connection with unknown ALPN");
-                        conn.close(VarInt::from_u32(CLOSE_FORBIDDEN), b"unknown alpn");
-                    }
+                        next = endpoint.accept() => {
+                            match next {
+                                Some(inc) => inc,
+                                None => break,
+                            }
+                        }
+                    };
+
+                    let node_identity = node_identity.clone();
+                    let trust_store = trust_store.clone();
+                    let pairing_ticket = pairing_ticket.clone();
+                    let pairing_enabled = pairing_enabled.clone();
+                    let handler = handler.clone();
+
+                    tokio::spawn(async move {
+                        let conn = match incoming.await {
+                            Ok(conn) => conn,
+                            Err(err) => {
+                                debug!(error = %err, "incoming QUIC handshake rejected");
+                                return;
+                            }
+                        };
+
+                        let peer_fp = match extract_peer_fingerprint(&conn) {
+                            Ok(fp) => fp,
+                            Err(err) => {
+                                warn!(error = %err, "closing connection without peer certificate");
+                                conn.close(VarInt::from_u32(CLOSE_FORBIDDEN), b"missing cert");
+                                return;
+                            }
+                        };
+
+                        match extract_alpn(&conn).as_deref() {
+                            Some(ALPN_PAIRING) => {
+                                handle_pairing_connection(
+                                    conn,
+                                    peer_fp,
+                                    node_identity,
+                                    trust_store,
+                                    pairing_ticket,
+                                    pairing_enabled,
+                                )
+                                .await;
+                            }
+                            Some(ALPN_CONTROL) => {
+                                let trusted = trust_store.contains(&peer_fp).unwrap_or(false);
+                                if !trusted {
+                                    warn!(fp = %peer_fp.short(), "rejecting untrusted peer on control ALPN");
+                                    conn.close(VarInt::from_u32(CLOSE_FORBIDDEN), b"untrusted peer");
+                                    return;
+                                }
+                                handle_control_connection(conn, handler).await;
+                            }
+                            other => {
+                                warn!(alpn = ?other, "closing connection with unknown ALPN");
+                                conn.close(VarInt::from_u32(CLOSE_FORBIDDEN), b"unknown alpn");
+                            }
+                        }
+                    });
                 }
-            });
+            }));
+        }
+        for task in tasks {
+            let _ = task.await;
         }
     }
 }
@@ -572,7 +741,9 @@ impl QuicClient {
             return Ok(ep.clone());
         }
         let parsed: SocketAddr = bind_addr.parse().expect("valid ephemeral bind addr");
-        let ep = Endpoint::client(parsed).map_err(|err| TransportError::Bind(err.to_string()))?;
+        let sock = bind_udp_socket(parsed, addr.is_ipv6())
+            .map_err(|err| TransportError::Bind(err.to_string()))?;
+        let ep = wrap_client_endpoint(sock)?;
         *guard = Some(ep.clone());
         Ok(ep)
     }

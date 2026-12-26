@@ -33,7 +33,7 @@ pub struct TransportConfig {
 impl Default for TransportConfig {
     fn default() -> Self {
         Self {
-            bind_addr: "0.0.0.0:48120".parse().expect("valid default socket addr"),
+            bind_addr: "[::]:48120".parse().expect("valid default socket addr"),
             keepalive_secs: 10,
             idle_timeout_secs: 30,
         }

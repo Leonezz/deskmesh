@@ -4,7 +4,9 @@ pub use audit::{AuditEntry, AuditLog};
 
 use deskmesh_crypto::{FileTrustStore, NodeCertificate, PeerIdentity, TrustStore, TrustedPeer};
 use deskmesh_discovery::{
-    DiscoveredPeer, DiscoveryBackend, DiscoveryEvent, ManualDiscovery, MdnsDiscovery,
+    DEFAULT_QUIC_PORT, DiscoveredPeer, DiscoveryBackend, DiscoveryEvent, ManualDiscovery,
+    MdnsDiscovery, addr_priority_rank, expand_unscoped_link_local, is_usable_peer_addr,
+    parse_peer_socket_addr,
 };
 use deskmesh_protocol::{
     AndroidOperation, Arch, ControlRequest, ControlResponse, DeskMeshPaths, IpcRequest,
@@ -71,8 +73,29 @@ pub enum ControllerError {
 #[derive(Debug, Default, Clone)]
 pub struct NodeRegistry {
     paired: BTreeMap<String, NodeInfo>,
+    candidate_addrs: BTreeMap<String, Vec<SocketAddr>>,
     discovered: BTreeMap<String, DiscoveredPeer>,
     emergency_stopped: bool,
+}
+
+const MAX_CANDIDATE_ADDRS: usize = 8;
+
+fn extract_peer_addrs(peer: &DiscoveredPeer) -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    for raw in peer
+        .addresses
+        .iter()
+        .copied()
+        .chain(std::iter::once(peer.addr))
+    {
+        for addr in expand_unscoped_link_local(raw) {
+            if !out.contains(&addr) {
+                out.push(addr);
+            }
+        }
+    }
+    out.truncate(MAX_CANDIDATE_ADDRS);
+    out
 }
 
 impl NodeRegistry {
@@ -87,6 +110,103 @@ impl NodeRegistry {
         self.paired.insert(info.id.as_str().to_string(), info);
     }
 
+    /// Merge usable candidate addresses for a paired node and update its primary `address`.
+    pub fn merge_candidate_addrs(
+        &mut self,
+        node_id: &str,
+        incoming: &[SocketAddr],
+        prefer_incoming_first: bool,
+    ) -> Option<SocketAddr> {
+        let valid_incoming: Vec<SocketAddr> = incoming
+            .iter()
+            .copied()
+            .filter(is_usable_peer_addr)
+            .collect();
+        let Some(first_incoming) = valid_incoming.first().copied() else {
+            return self
+                .candidate_addrs
+                .get(node_id)
+                .and_then(|list| list.first().copied());
+        };
+        let port = first_incoming.port();
+        let existing: Vec<SocketAddr> = self
+            .candidate_addrs
+            .get(node_id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|addr| addr.port() == port && is_usable_peer_addr(addr))
+            .collect();
+
+        let mut merged = Vec::new();
+        if prefer_incoming_first {
+            for addr in valid_incoming.into_iter().chain(existing) {
+                if addr.port() == port && !merged.contains(&addr) {
+                    merged.push(addr);
+                }
+            }
+        } else {
+            for addr in existing.into_iter().chain(valid_incoming) {
+                if addr.port() == port && !merged.contains(&addr) {
+                    merged.push(addr);
+                }
+            }
+            merged.sort_by(|a, b| {
+                addr_priority_rank(a)
+                    .cmp(&addr_priority_rank(b))
+                    .then_with(|| a.to_string().cmp(&b.to_string()))
+            });
+        }
+        merged.truncate(MAX_CANDIDATE_ADDRS);
+        let primary = merged.first().copied();
+        self.candidate_addrs.insert(node_id.to_string(), merged);
+        if let (Some(addr), Some(node)) = (primary, self.paired.get_mut(node_id)) {
+            node.address = Some(addr.to_string());
+        }
+        primary
+    }
+
+    /// Return ordered usable candidate addresses for `node`, expanding legacy unscoped `fe80::`.
+    pub fn candidate_addrs_for(&self, node: &NodeInfo) -> Vec<SocketAddr> {
+        let mut out = Vec::new();
+        if let Some(list) = self.candidate_addrs.get(node.id.as_str()) {
+            for &addr in list {
+                if is_usable_peer_addr(&addr) && !out.contains(&addr) {
+                    out.push(addr);
+                }
+            }
+        }
+        if let Some(raw) = node.address.as_deref() {
+            if let Some(parsed) = parse_peer_socket_addr(raw, DEFAULT_QUIC_PORT) {
+                if !out.contains(&parsed) {
+                    out.push(parsed);
+                }
+            } else if let Ok(parsed) = raw.parse::<SocketAddr>() {
+                for expanded in expand_unscoped_link_local(parsed) {
+                    if !out.contains(&expanded) {
+                        out.push(expanded);
+                    }
+                }
+            }
+        }
+        out.truncate(MAX_CANDIDATE_ADDRS);
+        out
+    }
+
+    /// Promote the address that succeeded during connection to primary.
+    pub fn promote_working_addr(&mut self, node_id: &str, addr: SocketAddr) {
+        if !is_usable_peer_addr(&addr) {
+            return;
+        }
+        let list = self.candidate_addrs.entry(node_id.to_string()).or_default();
+        list.retain(|existing| *existing != addr);
+        list.insert(0, addr);
+        list.truncate(MAX_CANDIDATE_ADDRS);
+        if let Some(node) = self.paired.get_mut(node_id) {
+            node.address = Some(addr.to_string());
+        }
+    }
+
     pub fn upsert_discovered(&mut self, peer: DiscoveredPeer) {
         self.discovered.insert(peer.id.as_str().to_string(), peer);
     }
@@ -96,6 +216,7 @@ impl NodeRegistry {
     }
 
     pub fn remove_paired(&mut self, node_id: &NodeId) -> Option<NodeInfo> {
+        self.candidate_addrs.remove(node_id.as_str());
         self.paired.remove(node_id.as_str())
     }
 
@@ -410,14 +531,14 @@ impl ControllerService {
 
     /// Poll both mDNS and manual discovery queues into `NodeRegistry`.
     pub async fn poll_discovery(&self) {
-        let mut events = Vec::new();
+        let mut events: Vec<(DiscoveryEvent, bool)> = Vec::new();
         if let Some(mdns) = &self.mdns
-            && let Ok(mut found) = mdns.poll_events()
+            && let Ok(found) = mdns.poll_events()
         {
-            events.append(&mut found);
+            events.extend(found.into_iter().map(|e| (e, false)));
         }
-        if let Ok(mut manual_events) = self.manual.poll_events() {
-            events.append(&mut manual_events);
+        if let Ok(manual_events) = self.manual.poll_events() {
+            events.extend(manual_events.into_iter().map(|e| (e, true)));
         }
 
         if events.is_empty() {
@@ -427,13 +548,20 @@ impl ControllerService {
         let mut stale_sessions = Vec::new();
         {
             let mut reg = self.registry.write().await;
-            for event in events {
+            for (event, is_manual) in events {
                 match event {
-                    DiscoveryEvent::PeerFound(peer) => {
+                    DiscoveryEvent::PeerFound(mut peer) => {
+                        let incoming = extract_peer_addrs(&peer);
+                        if incoming.is_empty() {
+                            continue;
+                        }
+                        peer.addr = incoming[0];
+                        peer.addresses = incoming.clone();
+
                         if let Some(mut existing) = reg.get_paired(peer.id.as_str()) {
-                            existing.address = Some(peer.addr.to_string());
                             existing.status = NodeStatus::Online;
                             reg.upsert_paired(existing);
+                            reg.merge_candidate_addrs(peer.id.as_str(), &incoming, is_manual);
                         } else if !peer.short_fingerprint.is_empty()
                             && let Ok(trusted) = self.trust_store.list_peers()
                         {
@@ -462,11 +590,16 @@ impl ControllerService {
                                             .map(|n| n.permission)
                                             .unwrap_or_else(|| initial_permission(peer.os)),
                                         resolution: old_info.and_then(|n| n.resolution),
-                                        address: Some(peer.addr.to_string()),
+                                        address: Some(incoming[0].to_string()),
                                         elevated: None,
                                         gui_available: None,
                                         shell: None,
                                     });
+                                    reg.merge_candidate_addrs(
+                                        peer.id.as_str(),
+                                        &incoming,
+                                        is_manual,
+                                    );
                                     info!(
                                         old_node_id = %old_peer.node_id,
                                         new_node_id = %peer.id,
@@ -475,6 +608,35 @@ impl ControllerService {
                                     );
                                 }
                             }
+                        }
+                        if let Some(prev) = reg.discovered.get(peer.id.as_str()) {
+                            let mut merged = if is_manual {
+                                incoming
+                            } else {
+                                prev.addresses
+                                    .iter()
+                                    .copied()
+                                    .chain(std::iter::once(prev.addr))
+                                    .filter(|a| {
+                                        a.port() == peer.addr.port() && is_usable_peer_addr(a)
+                                    })
+                                    .collect()
+                            };
+                            for addr in &peer.addresses {
+                                if !merged.contains(addr) {
+                                    merged.push(*addr);
+                                }
+                            }
+                            if !is_manual {
+                                merged.sort_by(|a, b| {
+                                    addr_priority_rank(a)
+                                        .cmp(&addr_priority_rank(b))
+                                        .then_with(|| a.to_string().cmp(&b.to_string()))
+                                });
+                            }
+                            merged.truncate(MAX_CANDIDATE_ADDRS);
+                            peer.addr = merged[0];
+                            peer.addresses = merged;
                         }
                         reg.upsert_discovered(peer);
                     }
@@ -551,8 +713,8 @@ impl ControllerService {
         addr_str: &str,
         code_str: &str,
     ) -> Result<NodeInfo, ControllerError> {
-        let addr: SocketAddr = addr_str.parse().map_err(|err| {
-            ControllerError::InvalidArg(format!("invalid addr '{addr_str}': {err}"))
+        let addr = parse_peer_socket_addr(addr_str, DEFAULT_QUIC_PORT).ok_or_else(|| {
+            ControllerError::InvalidArg(format!("invalid or unscoped peer addr '{addr_str}'"))
         })?;
         let code = PairingCode::new(code_str)
             .map_err(|err| ControllerError::InvalidArg(err.to_string()))?;
@@ -578,7 +740,11 @@ impl ControllerService {
         };
 
         self.prune_stale_paired_ids().await;
-        self.registry.write().await.upsert_paired(info.clone());
+        {
+            let mut reg = self.registry.write().await;
+            reg.upsert_paired(info.clone());
+            reg.merge_candidate_addrs(info.id.as_str(), &[addr], true);
+        }
         // TV permissions belong to the current local session. Pairing is still
         // successful if the TV closes it before we can fetch its metadata.
         if info.os == OsKind::Android {
@@ -617,23 +783,63 @@ impl ControllerService {
             return Ok(session);
         }
 
-        let addr_str = node_info.address.ok_or_else(|| {
-            ControllerError::NodeNotFound(format!("node '{}' has no known address", node_info.name))
-        })?;
-        let addr: SocketAddr = addr_str.parse().map_err(|err| {
-            ControllerError::InvalidArg(format!("invalid node addr '{addr_str}': {err}"))
-        })?;
+        let candidates = self.registry.read().await.candidate_addrs_for(&node_info);
+        if candidates.is_empty() {
+            return Err(ControllerError::NodeNotFound(format!(
+                "node '{}' has no known usable address",
+                node_info.name
+            )));
+        }
 
-        let session = self
-            .quic_client
-            .connect_with_reconnect(
-                addr,
-                self.trust_store.clone(),
-                3,
-                Duration::from_millis(150),
+        let mut delay = Duration::from_millis(150);
+        let mut last_err = None;
+        let mut connected: Option<(ControlSession, SocketAddr)> = None;
+        'retry: for attempt in 0..3 {
+            for &addr in &candidates {
+                let attempt_res = if candidates.len() > 1 {
+                    match tokio::time::timeout(
+                        Duration::from_secs(3),
+                        self.quic_client
+                            .connect_trusted(addr, self.trust_store.clone()),
+                    )
+                    .await
+                    {
+                        Ok(res) => res,
+                        Err(_) => Err(TransportError::Connect(format!(
+                            "connect timed out for {addr}"
+                        ))),
+                    }
+                } else {
+                    self.quic_client
+                        .connect_trusted(addr, self.trust_store.clone())
+                        .await
+                };
+                match attempt_res {
+                    Ok(session) => {
+                        connected = Some((session, addr));
+                        break 'retry;
+                    }
+                    Err(err) => {
+                        last_err = Some(err);
+                    }
+                }
+            }
+            if attempt + 1 < 3 {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(15));
+            }
+        }
+        let (session, working_addr) = connected.ok_or_else(|| {
+            ControllerError::Transport(
+                last_err
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "no connection attempts made".to_string()),
             )
+        })?;
+        self.registry
+            .write()
             .await
-            .map_err(|err| ControllerError::Transport(err.to_string()))?;
+            .promote_working_addr(node_info.id.as_str(), working_addr);
 
         if node_info.os == OsKind::Android {
             let live = tokio::time::timeout(Duration::from_secs(3), session.get_node_info())
@@ -1097,6 +1303,7 @@ mod tests {
                     short_fingerprint: fp.short().to_string(),
                     protocol_version: PROTOCOL_VERSION.to_string(),
                     addr: "192.0.2.50:48120".parse().unwrap(),
+                    addresses: Vec::new(),
                 },
             })
             .await;
@@ -1127,5 +1334,150 @@ mod tests {
                 .expect("list")
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn discovery_preserves_ipv4_alongside_scoped_ipv6_and_ignores_unscoped_fe80() {
+        let mut reg = NodeRegistry::new();
+        let node = NodeInfo {
+            id: NodeId::new("node-linux"),
+            name: "linux".to_string(),
+            os: OsKind::Linux,
+            arch: Arch::X86_64,
+            status: NodeStatus::Online,
+            permission: PermissionLevel::TestMode,
+            resolution: None,
+            address: None,
+            elevated: None,
+            gui_available: None,
+            shell: None,
+        };
+        reg.upsert_paired(node.clone());
+        let v4: SocketAddr = "192.168.5.209:48120".parse().unwrap();
+        let v6_ll = SocketAddr::V6(std::net::SocketAddrV6::new(
+            "fe80::9070:d697:f87a:2217".parse().unwrap(),
+            48120,
+            0,
+            11,
+        ));
+        let v6_unscoped: SocketAddr = "[fe80::9070:d697:f87a:2217]:48120".parse().unwrap();
+
+        assert_eq!(
+            reg.merge_candidate_addrs("node-linux", &[v4], false),
+            Some(v4)
+        );
+        assert_eq!(
+            reg.merge_candidate_addrs("node-linux", &[v6_ll], false),
+            Some(v4)
+        );
+        assert_eq!(
+            reg.merge_candidate_addrs("node-linux", &[v6_unscoped], false),
+            Some(v4)
+        );
+        assert_eq!(reg.candidate_addrs_for(&node), vec![v4, v6_ll]);
+
+        reg.promote_working_addr("node-linux", v6_ll);
+        assert_eq!(reg.candidate_addrs_for(&node), vec![v6_ll, v4]);
+        assert_eq!(
+            reg.get_paired("node-linux").unwrap().address.as_deref(),
+            Some(v6_ll.to_string().as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_session_fails_over_to_working_ipv6_candidate_and_promotes_it() {
+        use deskmesh_transport::{QuicNodeServer, TransportConfig};
+
+        if std::net::UdpSocket::bind("[::1]:0").is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = ControllerService::start(ControllerConfig {
+            controller_id: NodeId::new("ctrl-failover"),
+            display_name: "ctrl-failover".to_string(),
+            ipc_path: dir.path().join("ctrl.sock").display().to_string(),
+            enable_mdns: false,
+            data_dir: dir.path().to_path_buf(),
+        })
+        .expect("start controller");
+
+        let node_cert = NodeCertificate::generate(&NodeId::new("v6-only")).expect("node cert");
+        let node_store = Arc::new(deskmesh_crypto::InMemoryTrustStore::new());
+        node_store
+            .save_peer(TrustedPeer {
+                node_id: NodeId::new("ctrl-failover"),
+                display_name: "ctrl-failover".to_string(),
+                fingerprint: svc.certificate().fingerprint.clone(),
+                os: OsKind::current(),
+                arch: Arch::current(),
+                paired_at_unix_secs: 1_700_000_000,
+            })
+            .expect("trust controller");
+        let server = Arc::new(
+            QuicNodeServer::bind(
+                &TransportConfig {
+                    bind_addr: "[::1]:0".parse().unwrap(),
+                    ..TransportConfig::default()
+                },
+                &node_cert,
+                PeerIdentity {
+                    node_id: NodeId::new("v6-only"),
+                    display_name: "v6-only".to_string(),
+                    fingerprint: node_cert.fingerprint.clone(),
+                    os: OsKind::Linux,
+                    arch: Arch::X86_64,
+                },
+                node_store,
+            )
+            .expect("bind v6-only server"),
+        );
+        let port = server.local_addr().port();
+        let cancel = CancellationToken::new();
+        let srv_cancel = cancel.clone();
+        let srv = server.clone();
+        let task = tokio::spawn(async move {
+            srv.run(srv_cancel).await;
+        });
+
+        svc.trust_store
+            .save_peer(TrustedPeer {
+                node_id: NodeId::new("v6-only"),
+                display_name: "v6-only".to_string(),
+                fingerprint: node_cert.fingerprint.clone(),
+                os: OsKind::Linux,
+                arch: Arch::X86_64,
+                paired_at_unix_secs: 1_700_000_000,
+            })
+            .expect("trust node");
+        let v4_closed: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let v6_live: SocketAddr = format!("[::1]:{port}").parse().unwrap();
+        {
+            let mut reg = svc.registry.write().await;
+            reg.upsert_paired(NodeInfo {
+                id: NodeId::new("v6-only"),
+                name: "v6-only".to_string(),
+                os: OsKind::Linux,
+                arch: Arch::X86_64,
+                status: NodeStatus::Online,
+                permission: PermissionLevel::ReadOnly,
+                resolution: None,
+                address: Some(v4_closed.to_string()),
+                elevated: None,
+                gui_available: None,
+                shell: None,
+            });
+            reg.merge_candidate_addrs("v6-only", &[v4_closed, v6_live], true);
+        }
+
+        let session = svc.ensure_session("v6-only").await.expect("failover to v6");
+        session.ping().await.expect("ping over v6");
+        let updated = svc.registry.read().await.get_paired("v6-only").unwrap();
+        assert_eq!(
+            updated.address.as_deref(),
+            Some(v6_live.to_string().as_str())
+        );
+
+        cancel.cancel();
+        let _ = task.await;
     }
 }

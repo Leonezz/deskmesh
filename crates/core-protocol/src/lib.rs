@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use thiserror::Error;
 
 /// Protocol version advertised in mDNS TXT records and control handshakes.
-pub const PROTOCOL_VERSION: &str = "0.3.3";
+pub const PROTOCOL_VERSION: &str = "0.3.4";
 
 /// Errors produced when validating or parsing core protocol values.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -454,6 +454,8 @@ pub struct DiscoveredPeer {
     pub short_fingerprint: String,
     pub protocol_version: String,
     pub addr: SocketAddr,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<SocketAddr>,
 }
 
 /// Control-plane RPC request messages sent over `StreamKind::Control`.

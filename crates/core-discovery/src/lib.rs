@@ -1,9 +1,9 @@
 pub use deskmesh_protocol::DiscoveredPeer;
 use deskmesh_protocol::{Arch, NodeId, OsKind};
-use mdns_sd::{Receiver, ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{Receiver, ScopedIp, ServiceDaemon, ServiceEvent, ServiceInfo};
 use parking_lot::Mutex;
-use std::collections::{HashMap, VecDeque};
-use std::net::{IpAddr, SocketAddr};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use thiserror::Error;
 use tracing::{debug, warn};
 
@@ -122,7 +122,161 @@ pub fn decode_txt_properties(
         short_fingerprint,
         protocol_version,
         addr,
+        addresses: Vec::new(),
     })
+}
+
+/// Return `true` when `addr` is dialable without guessing an IPv6 link-local interface scope.
+pub fn is_usable_peer_addr(addr: &SocketAddr) -> bool {
+    if addr.ip().is_unspecified() || addr.port() == 0 {
+        return false;
+    }
+    match addr {
+        SocketAddr::V6(v6) if v6.ip().is_unicast_link_local() => v6.scope_id() != 0,
+        _ => true,
+    }
+}
+
+/// Ordering priority for candidate peer addresses (lower is preferred).
+///
+/// 0: routable/LAN IPv4, 1: global/ULA IPv6, 2: link-local IPv4, 3: scoped link-local IPv6.
+pub fn addr_priority_rank(addr: &SocketAddr) -> u8 {
+    match addr {
+        SocketAddr::V4(v4) if !v4.ip().is_link_local() => 0,
+        SocketAddr::V6(v6) if !v6.ip().is_unicast_link_local() => 1,
+        SocketAddr::V4(_) => 2,
+        SocketAddr::V6(_) => 3,
+    }
+}
+
+/// Resolve a numeric IPv6 scope ID or OS interface name (e.g., `en0`, `eth0`) to an interface index.
+pub fn resolve_interface_index(scope: &str) -> Option<u32> {
+    let trimmed = scope.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(index) = trimmed.parse::<u32>() {
+        return (index != 0).then_some(index);
+    }
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|iface| iface.name == trimmed)
+        .and_then(|iface| iface.index)
+        .filter(|index| *index != 0)
+}
+
+/// Parse an IPv4, IPv6, or scoped link-local IPv6 address (with numeric ID or interface name),
+/// filling `default_port` when omitted. Rejects unspecified IPs, port 0, and unscoped `fe80::`.
+pub fn parse_peer_socket_addr(raw: &str, default_port: u16) -> Option<SocketAddr> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(addr) = trimmed.parse::<SocketAddr>() {
+        return is_usable_peer_addr(&addr).then_some(addr);
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        let addr = SocketAddr::new(ip, default_port);
+        return is_usable_peer_addr(&addr).then_some(addr);
+    }
+    let (inner, port) = if let Some(rest) = trimmed.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let port = if after.is_empty() {
+            default_port
+        } else {
+            after.strip_prefix(':')?.parse::<u16>().ok()?
+        };
+        (host, port)
+    } else {
+        (trimmed, default_port)
+    };
+    let (ip_part, scope_part) = inner.split_once('%')?;
+    let ip = ip_part.parse::<Ipv6Addr>().ok()?;
+    let scope_id = resolve_interface_index(scope_part)?;
+    let addr = SocketAddr::V6(SocketAddrV6::new(
+        ip,
+        port,
+        0,
+        if ip.is_unicast_link_local() {
+            scope_id
+        } else {
+            0
+        },
+    ));
+    is_usable_peer_addr(&addr).then_some(addr)
+}
+
+/// Expand a legacy unscoped IPv6 link-local address across active non-loopback local interfaces.
+pub fn expand_unscoped_link_local(addr: SocketAddr) -> Vec<SocketAddr> {
+    if let SocketAddr::V6(v6) = addr
+        && v6.ip().is_unicast_link_local()
+        && v6.scope_id() == 0
+    {
+        if v6.port() == 0 {
+            return Vec::new();
+        }
+        let mut indices: Vec<u32> = if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|iface| iface.is_oper_up() && !iface.is_loopback())
+            .filter_map(|iface| iface.index)
+            .filter(|idx| *idx != 0)
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        return indices
+            .into_iter()
+            .map(|idx| SocketAddr::V6(SocketAddrV6::new(*v6.ip(), v6.port(), 0, idx)))
+            .collect();
+    }
+    if is_usable_peer_addr(&addr) {
+        vec![addr]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Convert an `mdns-sd` `ScopedIp` into a dialable `SocketAddr`, preserving `scope_id` for `fe80::`.
+pub fn scoped_ip_to_socket_addr(scoped: &ScopedIp, port: u16) -> Option<SocketAddr> {
+    if port == 0 {
+        return None;
+    }
+    match scoped {
+        ScopedIp::V4(v4) => {
+            let ip = *v4.addr();
+            (!ip.is_loopback() && !ip.is_unspecified())
+                .then_some(SocketAddr::new(IpAddr::V4(ip), port))
+        }
+        ScopedIp::V6(v6) => {
+            let ip = *v6.addr();
+            if ip.is_loopback() || ip.is_unspecified() {
+                return None;
+            }
+            if ip.is_unicast_link_local() {
+                let idx = v6.scope_id().index;
+                (idx != 0).then_some(SocketAddr::V6(SocketAddrV6::new(ip, port, 0, idx)))
+            } else {
+                Some(SocketAddr::V6(SocketAddrV6::new(ip, port, 0, 0)))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Convert, prioritize, and deduplicate all usable addresses from a resolved mDNS announcement.
+pub fn collect_resolved_addresses(addrs: &HashSet<ScopedIp>, port: u16) -> Vec<SocketAddr> {
+    let mut out: Vec<SocketAddr> = addrs
+        .iter()
+        .filter_map(|scoped| scoped_ip_to_socket_addr(scoped, port))
+        .collect();
+    out.sort_by(|a, b| {
+        addr_priority_rank(a)
+            .cmp(&addr_priority_rank(b))
+            .then_with(|| a.to_string().cmp(&b.to_string()))
+    });
+    out.dedup();
+    out
 }
 
 fn instance_id_from_fullname(fullname: &str) -> NodeId {
@@ -228,20 +382,10 @@ impl DiscoveryBackend for MdnsDiscovery {
         while let Ok(event) = rx.try_recv() {
             match event {
                 ServiceEvent::ServiceResolved(info) => {
-                    let chosen_ip: Option<IpAddr> = info
-                        .get_addresses_v4()
-                        .into_iter()
-                        .next()
-                        .map(IpAddr::V4)
-                        .or_else(|| {
-                            info.get_addresses()
-                                .iter()
-                                .next()
-                                .map(|scoped| scoped.to_ip_addr())
-                        });
-
-                    let Some(ip) = chosen_ip else {
-                        debug!(fullname = %info.get_fullname(), "ignoring mDNS peer without IP");
+                    let addresses =
+                        collect_resolved_addresses(info.get_addresses(), info.get_port());
+                    let Some(&primary) = addresses.first() else {
+                        debug!(fullname = %info.get_fullname(), "ignoring mDNS peer without usable IP");
                         continue;
                     };
 
@@ -250,9 +394,11 @@ impl DiscoveryBackend for MdnsDiscovery {
                         props.insert(prop.key().to_string(), prop.val_str().to_string());
                     }
 
-                    let addr = SocketAddr::new(ip, info.get_port());
-                    match decode_txt_properties(&props, addr) {
-                        Ok(peer) => events.push(DiscoveryEvent::PeerFound(peer)),
+                    match decode_txt_properties(&props, primary) {
+                        Ok(mut peer) => {
+                            peer.addresses = addresses;
+                            events.push(DiscoveryEvent::PeerFound(peer));
+                        }
                         Err(err) => warn!(
                             fullname = %info.get_fullname(),
                             error = %err,
@@ -347,6 +493,7 @@ mod tests {
             short_fingerprint: "a1b2c3d4e5f6".to_string(),
             protocol_version: "0.1.0".to_string(),
             addr: "192.168.1.42:48120".parse().expect("valid socket addr"),
+            addresses: Vec::new(),
         }
     }
 
@@ -416,5 +563,106 @@ mod tests {
             instance_id_from_fullname("win-test-01._deskmesh._tcp.local."),
             NodeId::new("win-test-01")
         );
+    }
+
+    #[test]
+    fn scoped_ipv6_addresses_preserve_interface_scope_and_sort_by_priority() {
+        let v4_lan: ScopedIp = IpAddr::V4("192.168.5.209".parse().unwrap()).into();
+        let v4_ll: ScopedIp = IpAddr::V4("169.254.1.2".parse().unwrap()).into();
+        let v6_ula: ScopedIp = IpAddr::V6("fd00::42".parse().unwrap()).into();
+        assert_eq!(
+            addr_priority_rank(&"192.168.5.209:48120".parse().unwrap()),
+            0
+        );
+        assert_eq!(addr_priority_rank(&"[fd00::42]:48120".parse().unwrap()), 1);
+        assert_eq!(addr_priority_rank(&"169.254.1.2:48120".parse().unwrap()), 2);
+        assert_eq!(
+            addr_priority_rank(&SocketAddr::V6(SocketAddrV6::new(
+                "fe80::1".parse().unwrap(),
+                48120,
+                0,
+                11
+            ))),
+            3
+        );
+        let mut set = HashSet::new();
+        set.insert(v4_ll);
+        set.insert(v6_ula);
+        set.insert(v4_lan);
+        let ordered = collect_resolved_addresses(&set, 48120);
+        assert_eq!(
+            ordered,
+            vec![
+                "192.168.5.209:48120".parse().unwrap(),
+                "[fd00::42]:48120".parse().unwrap(),
+                "169.254.1.2:48120".parse().unwrap(),
+            ]
+        );
+        let unscoped_ll: ScopedIp = IpAddr::V6("fe80::1".parse().unwrap()).into();
+        assert_eq!(scoped_ip_to_socket_addr(&unscoped_ll, 48120), None);
+        assert!(!is_usable_peer_addr(&"[fe80::1]:48120".parse().unwrap()));
+        assert!(is_usable_peer_addr(&SocketAddr::V6(SocketAddrV6::new(
+            "fe80::1".parse().unwrap(),
+            48120,
+            0,
+            11
+        ))));
+    }
+
+    #[test]
+    fn parse_peer_socket_addr_supports_ipv4_ipv6_and_named_scopes() {
+        assert_eq!(
+            parse_peer_socket_addr("192.168.1.2", 48120),
+            Some("192.168.1.2:48120".parse().unwrap())
+        );
+        assert_eq!(
+            parse_peer_socket_addr("fd00::1", 48120),
+            Some("[fd00::1]:48120".parse().unwrap())
+        );
+        assert_eq!(
+            parse_peer_socket_addr("[fe80::1%11]:5555", 48120),
+            Some(SocketAddr::V6(SocketAddrV6::new(
+                "fe80::1".parse().unwrap(),
+                5555,
+                0,
+                11
+            )))
+        );
+        assert_eq!(
+            parse_peer_socket_addr("fe80::1%11", 48120),
+            Some(SocketAddr::V6(SocketAddrV6::new(
+                "fe80::1".parse().unwrap(),
+                48120,
+                0,
+                11
+            )))
+        );
+        assert_eq!(parse_peer_socket_addr("fe80::1", 48120), None);
+        assert_eq!(parse_peer_socket_addr("[fe80::1]:48120", 48120), None);
+        assert_eq!(parse_peer_socket_addr("[fe80::1%0]:48120", 48120), None);
+        assert_eq!(parse_peer_socket_addr("0.0.0.0:48120", 48120), None);
+        assert_eq!(parse_peer_socket_addr("::", 48120), None);
+        assert_eq!(parse_peer_socket_addr("127.0.0.1:0", 48120), None);
+
+        if let Some(iface) = if_addrs::get_if_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|i| i.index.is_some_and(|idx| idx != 0))
+        {
+            let expected = SocketAddr::V6(SocketAddrV6::new(
+                "fe80::2".parse().unwrap(),
+                48120,
+                0,
+                iface.index.unwrap(),
+            ));
+            assert_eq!(
+                parse_peer_socket_addr(&format!("[fe80::2%{}]:48120", iface.name), 48120),
+                Some(expected)
+            );
+            assert_eq!(
+                parse_peer_socket_addr(&format!("fe80::2%{}", iface.name), 48120),
+                Some(expected)
+            );
+        }
     }
 }
