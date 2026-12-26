@@ -11,9 +11,10 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
 
-const CHUNK_SIZE: usize = 64 * 1024;
+const CHUNK_SIZE: usize = 256 * 1024;
+const DISK_IO_BUF_SIZE: usize = 512 * 1024;
 static TRANSFER_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn next_transfer_id(prefix: &str) -> String {
@@ -26,7 +27,7 @@ pub fn hash_file_sync(path: &Path) -> Result<(u64, String), TransportError> {
     let mut file = File::open(path)
         .map_err(|err| TransportError::Stream(format!("open {}: {err}", path.display())))?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; CHUNK_SIZE];
+    let mut buf = vec![0u8; CHUNK_SIZE];
     let mut total = 0u64;
     loop {
         let n = file
@@ -106,7 +107,7 @@ pub async fn push_file_stream(
     overwrite: bool,
 ) -> Result<FileTransferAck, TransportError> {
     let start = Instant::now();
-    let mut file = tokio::fs::File::open(local_path)
+    let file = tokio::fs::File::open(local_path)
         .await
         .map_err(|err| TransportError::Stream(format!("open {}: {err}", local_path.display())))?;
     let total_bytes = file
@@ -132,11 +133,12 @@ pub async fn push_file_stream(
     write_stream_kind(&mut send, StreamKind::FileTransfer).await?;
     write_frame(&mut send, &header).await?;
 
+    let mut reader = BufReader::with_capacity(DISK_IO_BUF_SIZE, file);
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut sent = 0u64;
     while sent < total_bytes {
-        let n = file.read(&mut buf).await.map_err(|err| {
+        let n = reader.read(&mut buf).await.map_err(|err| {
             TransportError::Stream(format!("read {}: {err}", local_path.display()))
         })?;
         if n == 0 {
@@ -242,25 +244,34 @@ pub async fn pull_file_stream(
     let std_file = tmp
         .reopen()
         .map_err(|err| TransportError::Stream(format!("reopen temp file: {err}")))?;
-    let mut file = tokio::fs::File::from_std(std_file);
+    let file = tokio::fs::File::from_std(std_file);
+    let mut writer = BufWriter::with_capacity(DISK_IO_BUF_SIZE, file);
 
     let mut hasher = Sha256::new();
     let mut remaining = response_header.total_bytes;
     let mut buf = vec![0u8; CHUNK_SIZE];
     while remaining > 0 {
         let to_read = (remaining as usize).min(CHUNK_SIZE);
-        recv.read_exact(&mut buf[..to_read])
+        let n = AsyncReadExt::read(&mut recv, &mut buf[..to_read])
             .await
             .map_err(|err| TransportError::Stream(format!("recv chunk: {err}")))?;
-        file.write_all(&buf[..to_read])
+        if n == 0 {
+            return Err(TransportError::Stream(
+                "recv chunk: unexpected EOF".to_string(),
+            ));
+        }
+        writer
+            .write_all(&buf[..n])
             .await
             .map_err(|err| TransportError::Stream(format!("write chunk: {err}")))?;
-        hasher.update(&buf[..to_read]);
-        remaining -= to_read as u64;
+        hasher.update(&buf[..n]);
+        remaining -= n as u64;
     }
-    file.flush()
+    writer
+        .flush()
         .await
         .map_err(|err| TransportError::Stream(format!("flush temp file: {err}")))?;
+    let file = writer.into_inner();
     file.sync_all()
         .await
         .map_err(|err| TransportError::Stream(format!("sync temp file: {err}")))?;
@@ -411,26 +422,42 @@ pub async fn handle_incoming_file_transfer(
                     return;
                 }
             };
-            let mut file = tokio::fs::File::from_std(std_file);
+            let file = tokio::fs::File::from_std(std_file);
+            let mut writer = BufWriter::with_capacity(DISK_IO_BUF_SIZE, file);
 
             let mut hasher = Sha256::new();
             let mut remaining = header.total_bytes;
             let mut buf = vec![0u8; CHUNK_SIZE];
             while remaining > 0 {
                 let to_read = (remaining as usize).min(CHUNK_SIZE);
-                if let Err(err) = recv.read_exact(&mut buf[..to_read]).await {
-                    send_ack(
-                        send,
-                        false,
-                        header.total_bytes - remaining,
-                        String::new(),
-                        start,
-                        Some(format!("stream read failed: {err}")),
-                    )
-                    .await;
-                    return;
-                }
-                if let Err(err) = file.write_all(&buf[..to_read]).await {
+                let n = match AsyncReadExt::read(recv, &mut buf[..to_read]).await {
+                    Ok(0) => {
+                        send_ack(
+                            send,
+                            false,
+                            header.total_bytes - remaining,
+                            String::new(),
+                            start,
+                            Some("stream read failed: unexpected EOF".to_string()),
+                        )
+                        .await;
+                        return;
+                    }
+                    Ok(n) => n,
+                    Err(err) => {
+                        send_ack(
+                            send,
+                            false,
+                            header.total_bytes - remaining,
+                            String::new(),
+                            start,
+                            Some(format!("stream read failed: {err}")),
+                        )
+                        .await;
+                        return;
+                    }
+                };
+                if let Err(err) = writer.write_all(&buf[..n]).await {
                     send_ack(
                         send,
                         false,
@@ -442,10 +469,11 @@ pub async fn handle_incoming_file_transfer(
                     .await;
                     return;
                 }
-                hasher.update(&buf[..to_read]);
-                remaining -= to_read as u64;
+                hasher.update(&buf[..n]);
+                remaining -= n as u64;
             }
-            let _ = file.flush().await;
+            let _ = writer.flush().await;
+            let file = writer.into_inner();
             let _ = file.sync_all().await;
             drop(file);
 
@@ -508,7 +536,7 @@ pub async fn handle_incoming_file_transfer(
         }
         TransferDirection::Pull => {
             let source = resolved_path.as_path();
-            let mut file = match tokio::fs::File::open(source).await {
+            let file = match tokio::fs::File::open(source).await {
                 Ok(f) => f,
                 Err(err) => {
                     let _ = write_frame(
@@ -553,11 +581,12 @@ pub async fn handle_incoming_file_transfer(
                 return;
             }
 
+            let mut reader = BufReader::with_capacity(DISK_IO_BUF_SIZE, file);
             let mut hasher = Sha256::new();
             let mut buf = vec![0u8; CHUNK_SIZE];
             let mut sent = 0u64;
             while sent < total_bytes {
-                match file.read(&mut buf).await {
+                match reader.read(&mut buf).await {
                     Ok(0) => break,
                     Ok(n) => {
                         hasher.update(&buf[..n]);

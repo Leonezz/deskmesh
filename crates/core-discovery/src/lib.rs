@@ -440,7 +440,15 @@ impl ManualDiscovery {
     }
 
     /// Add or update a manually specified peer and enqueue a `PeerFound` event.
-    pub fn add_peer(&self, peer: DiscoveredPeer) -> Result<(), DiscoveryError> {
+    pub fn add_peer(&self, mut peer: DiscoveredPeer) -> Result<(), DiscoveryError> {
+        let mut deduped = Vec::with_capacity(peer.addresses.len());
+        for addr in peer.addresses {
+            if !deduped.contains(&addr) {
+                deduped.push(addr);
+            }
+        }
+        peer.addresses = deduped;
+
         let mut peers = self.peers.lock();
         let mut queue = self.queue.lock();
 
@@ -539,9 +547,12 @@ mod tests {
     #[test]
     fn manual_discovery_emits_found_and_lost_events() {
         let discovery = ManualDiscovery::new();
-        let peer = sample_peer(OsKind::Windows, Arch::X86_64);
+        let mut peer = sample_peer(OsKind::Windows, Arch::X86_64);
+        let alt: SocketAddr = "192.168.1.43:48120".parse().expect("valid socket addr");
+        peer.addresses = vec![peer.addr, peer.addr, alt, alt];
 
         discovery.add_peer(peer.clone()).expect("add peer");
+        peer.addresses = vec![peer.addr, alt];
         assert_eq!(discovery.list_peers().expect("list"), vec![peer.clone()]);
         assert_eq!(
             discovery.poll_events().expect("poll"),

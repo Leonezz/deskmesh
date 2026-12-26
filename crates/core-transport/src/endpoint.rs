@@ -32,6 +32,7 @@ const CLOSE_OK: u32 = 0;
 const CLOSE_FORBIDDEN: u32 = 403;
 const CLOSE_PAIRING_ERROR: u32 = 401;
 const MAX_CONCURRENT_STREAMS_PER_CONN: usize = 64;
+const UDP_BUFFER_SIZES: [usize; 4] = [4 * 1024 * 1024, 2 * 1024 * 1024, 1024 * 1024, 512 * 1024];
 
 fn build_quinn_transport_config(
     cfg: &TransportConfig,
@@ -45,6 +46,12 @@ fn build_quinn_transport_config(
             .map_err(|err| TransportError::Bind(format!("invalid idle timeout: {err}")))?;
         transport.max_idle_timeout(Some(timeout));
     }
+    transport.stream_receive_window(VarInt::from_u32(4 * 1024 * 1024));
+    transport.receive_window(VarInt::from_u32(16 * 1024 * 1024));
+    transport.send_window(16 * 1024 * 1024);
+    transport.initial_rtt(Duration::from_millis(25));
+    // Avoid macOS sendmsg_x partial-batch/ENOBUFS silent drops and Linux Wi-Fi GSO micro-bursts.
+    transport.enable_segmentation_offload(false);
     Ok(Arc::new(transport))
 }
 
@@ -84,6 +91,23 @@ impl NodeRequestHandler for UnconfiguredHandler {
     }
 }
 
+fn tune_udp_socket_buffers(socket: &Socket) {
+    if socket.send_buffer_size().unwrap_or(0) < UDP_BUFFER_SIZES[0] {
+        for size in UDP_BUFFER_SIZES {
+            if socket.set_send_buffer_size(size).is_ok() {
+                break;
+            }
+        }
+    }
+    if socket.recv_buffer_size().unwrap_or(0) < UDP_BUFFER_SIZES[0] {
+        for size in UDP_BUFFER_SIZES {
+            if socket.set_recv_buffer_size(size).is_ok() {
+                break;
+            }
+        }
+    }
+}
+
 fn bind_udp_socket(addr: SocketAddr, only_v6: bool) -> std::io::Result<std::net::UdpSocket> {
     let domain = if addr.is_ipv6() {
         Domain::IPV6
@@ -94,6 +118,7 @@ fn bind_udp_socket(addr: SocketAddr, only_v6: bool) -> std::io::Result<std::net:
     if addr.is_ipv6() && only_v6 {
         socket.set_only_v6(true)?;
     }
+    tune_udp_socket_buffers(&socket);
     socket.set_nonblocking(true)?;
     socket.bind(&addr.into())?;
     Ok(socket.into())
@@ -878,5 +903,25 @@ impl QuicClient {
 impl Drop for QuicClient {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use socket2::SockRef;
+
+    #[test]
+    fn bind_udp_socket_enlarges_send_and_recv_buffers() {
+        let v4 = bind_udp_socket("127.0.0.1:0".parse().unwrap(), false).expect("bind v4");
+        let v4_ref = SockRef::from(&v4);
+        assert!(v4_ref.send_buffer_size().unwrap() >= 512 * 1024);
+        assert!(v4_ref.recv_buffer_size().unwrap() >= 512 * 1024);
+
+        if let Ok(v6) = bind_udp_socket("[::1]:0".parse().unwrap(), true) {
+            let v6_ref = SockRef::from(&v6);
+            assert!(v6_ref.send_buffer_size().unwrap() >= 512 * 1024);
+            assert!(v6_ref.recv_buffer_size().unwrap() >= 512 * 1024);
+        }
     }
 }
