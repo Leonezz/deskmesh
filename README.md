@@ -8,6 +8,8 @@
 
 [Website](https://deskmesh.zhuwenq.cc/) · [Download](https://github.com/Leonezz/deskmesh/releases/latest) · [Watch the demo](https://deskmesh.zhuwenq.cc/#demo) · [Copy the agent setup](#set-up-with-an-agent) · [中文指南](https://deskmesh.zhuwenq.cc/zh/)
 
+[![DeskMesh MCP server](https://glama.ai/mcp/servers/Leonezz/deskmesh/badges/score.svg)](https://glama.ai/mcp/servers/Leonezz/deskmesh)
+
 </div>
 
 DeskMesh connects your coding agent to paired **macOS, Windows and Linux** computers on your local network. Send a build to a test PC, launch it, inspect the screen and bring back the logs without leaving your workstation. The agent uses one [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server for every paired device.
