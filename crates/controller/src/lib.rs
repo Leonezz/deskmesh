@@ -156,6 +156,7 @@ impl NodeRegistry {
                     .cmp(&addr_priority_rank(b))
                     .then_with(|| a.to_string().cmp(&b.to_string()))
             });
+            merged.dedup();
         }
         merged.truncate(MAX_CANDIDATE_ADDRS);
         let primary = merged.first().copied();
@@ -207,7 +208,59 @@ impl NodeRegistry {
         }
     }
 
-    pub fn upsert_discovered(&mut self, peer: DiscoveredPeer) {
+    pub fn upsert_discovered(&mut self, mut peer: DiscoveredPeer) {
+        let addrs = extract_peer_addrs(&peer);
+        if !addrs.is_empty() {
+            peer.addr = addrs[0];
+            peer.addresses = addrs;
+        }
+        self.discovered.insert(peer.id.as_str().to_string(), peer);
+    }
+
+    /// Merge and deduplicate addresses for a discovered peer before storing it.
+    pub fn upsert_discovered_with_priority(
+        &mut self,
+        mut peer: DiscoveredPeer,
+        prefer_incoming_first: bool,
+    ) {
+        let incoming = extract_peer_addrs(&peer);
+        if incoming.is_empty() {
+            return;
+        }
+        let port = incoming[0].port();
+        let mut merged = Vec::new();
+        if let Some(prev) = self.discovered.get(peer.id.as_str()) {
+            let prev_iter = prev
+                .addresses
+                .iter()
+                .copied()
+                .chain(std::iter::once(prev.addr))
+                .filter(|a| a.port() == port && is_usable_peer_addr(a));
+            if prefer_incoming_first {
+                for addr in incoming.into_iter().chain(prev_iter) {
+                    if !merged.contains(&addr) {
+                        merged.push(addr);
+                    }
+                }
+            } else {
+                for addr in prev_iter.chain(incoming) {
+                    if !merged.contains(&addr) {
+                        merged.push(addr);
+                    }
+                }
+                merged.sort_by(|a, b| {
+                    addr_priority_rank(a)
+                        .cmp(&addr_priority_rank(b))
+                        .then_with(|| a.to_string().cmp(&b.to_string()))
+                });
+                merged.dedup();
+            }
+        } else {
+            merged = incoming;
+        }
+        merged.truncate(MAX_CANDIDATE_ADDRS);
+        peer.addr = merged[0];
+        peer.addresses = merged;
         self.discovered.insert(peer.id.as_str().to_string(), peer);
     }
 
@@ -609,36 +662,7 @@ impl ControllerService {
                                 }
                             }
                         }
-                        if let Some(prev) = reg.discovered.get(peer.id.as_str()) {
-                            let mut merged = if is_manual {
-                                incoming
-                            } else {
-                                prev.addresses
-                                    .iter()
-                                    .copied()
-                                    .chain(std::iter::once(prev.addr))
-                                    .filter(|a| {
-                                        a.port() == peer.addr.port() && is_usable_peer_addr(a)
-                                    })
-                                    .collect()
-                            };
-                            for addr in &peer.addresses {
-                                if !merged.contains(addr) {
-                                    merged.push(*addr);
-                                }
-                            }
-                            if !is_manual {
-                                merged.sort_by(|a, b| {
-                                    addr_priority_rank(a)
-                                        .cmp(&addr_priority_rank(b))
-                                        .then_with(|| a.to_string().cmp(&b.to_string()))
-                                });
-                            }
-                            merged.truncate(MAX_CANDIDATE_ADDRS);
-                            peer.addr = merged[0];
-                            peer.addresses = merged;
-                        }
-                        reg.upsert_discovered(peer);
+                        reg.upsert_discovered_with_priority(peer, is_manual);
                     }
                     DiscoveryEvent::PeerLost(id) => {
                         reg.remove_discovered(&id);
@@ -1479,5 +1503,62 @@ mod tests {
 
         cancel.cancel();
         let _ = task.await;
+    }
+
+    #[test]
+    fn repeated_discovered_peer_merges_never_duplicate_addresses() {
+        use std::net::SocketAddrV6;
+
+        let mut registry = NodeRegistry::new();
+        let v4: SocketAddr = "192.168.5.209:48120".parse().unwrap();
+        let v6 = SocketAddr::V6(SocketAddrV6::new(
+            "fe80::9070:d697:f87a:2217".parse().unwrap(),
+            48120,
+            0,
+            14,
+        ));
+        let make_peer = |addr, addresses| DiscoveredPeer {
+            id: NodeId::new("node-dup"),
+            name: "dup".to_string(),
+            os: OsKind::Linux,
+            arch: Arch::X86_64,
+            short_fingerprint: "abcdef123456".to_string(),
+            protocol_version: PROTOCOL_VERSION.to_string(),
+            addr,
+            addresses,
+        };
+
+        registry.upsert_discovered_with_priority(make_peer(v4, vec![v4, v6]), false);
+        registry.upsert_discovered_with_priority(make_peer(v4, vec![v4, v4, v6, v6]), false);
+        registry.upsert_discovered_with_priority(make_peer(v6, vec![v6, v4]), true);
+
+        let stored = registry
+            .list_discovered()
+            .into_iter()
+            .find(|p| p.id.as_str() == "node-dup")
+            .expect("peer present");
+        assert_eq!(stored.addr, v6);
+        assert_eq!(stored.addresses, vec![v6, v4]);
+
+        registry.upsert_discovered_with_priority(make_peer(v4, vec![v4, v6]), false);
+        let stored_mdns = registry
+            .list_discovered()
+            .into_iter()
+            .find(|p| p.id.as_str() == "node-dup")
+            .expect("peer present");
+        assert_eq!(stored_mdns.addr, v4);
+        assert_eq!(stored_mdns.addresses, vec![v4, v6]);
+
+        registry.upsert_discovered(make_peer(v4, vec![v4, v4, v6]));
+        let stored_direct = registry
+            .list_discovered()
+            .into_iter()
+            .find(|p| p.id.as_str() == "node-dup")
+            .expect("peer present");
+        assert_eq!(stored_direct.addresses, vec![v4, v6]);
+
+        registry.merge_candidate_addrs("node-dup", &[v4, v4, v6, v6], false);
+        let candidates = registry.candidate_addrs.get("node-dup").unwrap();
+        assert_eq!(candidates, &vec![v4, v6]);
     }
 }

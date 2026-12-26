@@ -231,6 +231,8 @@ impl NodeSnapshot {
                 .then_with(|| addr_a.to_string().cmp(&addr_b.to_string()))
         });
         addresses.dedup();
+        let mut seen = HashSet::with_capacity(addresses.len());
+        addresses.retain(|(_, addr)| seen.insert(*addr));
         addresses
     }
 }
@@ -1089,5 +1091,7 @@ mod tests {
                 .iter()
                 .all(|(_, addr)| deskmesh_discovery::is_usable_peer_addr(addr))
         );
+        let unique: HashSet<_> = addrs.iter().map(|(_, addr)| *addr).collect();
+        assert_eq!(unique.len(), addrs.len());
     }
 }
